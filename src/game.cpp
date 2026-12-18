@@ -15,7 +15,6 @@ bool Game::init(int w, int h) {
     shSky    = loadShaderProgram("gamedata/shaders/r2_sky.vert",    "gamedata/shaders/r2_sky.frag");
     shPost   = loadShaderProgram("gamedata/shaders/r2_post.vert",   "gamedata/shaders/r2_post.frag");
 
-    // 2048x2048 shadow map FBO
     glGenFramebuffers(1, &shadowFBO);
     glGenTextures(1, &shadowTex);
     glBindTexture(GL_TEXTURE_2D, shadowTex);
@@ -31,7 +30,6 @@ bool Game::init(int w, int h) {
     glDrawBuffer(GL_NONE); glReadBuffer(GL_NONE);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
-    // Fullscreen quad
     float qv[] = { -1,-1, 1,-1, 1,1, -1,-1, 1,1, -1,1 };
     glGenVertexArrays(1, &quadVao);
     glGenBuffers(1, &quadVbo);
@@ -46,7 +44,6 @@ bool Game::init(int w, int h) {
     world.build();
     ui.init();
 
-    // Audio
     gAudio.loadClip("wind",   "gamedata/sounds/ambient/zone_ambient.wav");
     gAudio.loadClip("bunker", "gamedata/sounds/ambient/bunker_hum.wav");
     gAudio.loadClip("fire",   "gamedata/sounds/ambient/campfire_loop.wav");
@@ -71,6 +68,7 @@ void Game::createSceneFBO(int w, int h) {
         glDeleteFramebuffers(1, &sceneFBO);
         glDeleteTextures(1, &sceneColor);
         glDeleteRenderbuffers(1, &sceneDepth);
+        sceneFBO = sceneColor = sceneDepth = 0;
     }
     fbW = w; fbH = h;
     glGenFramebuffers(1, &sceneFBO);
@@ -99,8 +97,15 @@ void Game::shutdown() {
     gAudio.shutdown();
     ui.shutdown();
     world.destroy();
+    if (sceneColor) glDeleteTextures(1, &sceneColor);
+    if (sceneDepth) glDeleteRenderbuffers(1, &sceneDepth);
     if (sceneFBO) glDeleteFramebuffers(1, &sceneFBO);
+    if (shadowTex) glDeleteTextures(1, &shadowTex);
     if (shadowFBO) glDeleteFramebuffers(1, &shadowFBO);
+    if (shShadow) glDeleteProgram(shShadow);
+    if (shWorld) glDeleteProgram(shWorld);
+    if (shSky) glDeleteProgram(shSky);
+    if (shPost) glDeleteProgram(shPost);
     if (quadVbo) glDeleteBuffers(1, &quadVbo);
     if (quadVao) glDeleteVertexArrays(1, &quadVao);
 }
@@ -111,7 +116,7 @@ void Game::addInvItem(std::vector<ItemSlot>& list, const std::string& id, const 
 }
 
 void Game::resetNewGame() {
-    playerPos = {38.0f, 0.0f, 0.2f}; // Matches input_file_5.jpeg!
+    playerPos = {38.0f, 0.0f, 0.2f};
     playerVel = {0,0,0};
     yaw = -1.57f; pitch = -0.04f;
     hp = 100; stamina = 100; rad = 0; money = 2500;
@@ -138,7 +143,9 @@ void Game::showToast(const std::string& s, float sec) {
 }
 
 void Game::saveGame() {
-    std::ofstream f(resolvePath("user/savedgames/quicksave.sav"));
+    CreateDirectoryA((gBasePath + "/user").c_str(), nullptr);
+    CreateDirectoryA((gBasePath + "/user/savedgames").c_str(), nullptr);
+    std::ofstream f(gBasePath + "/user/savedgames/quicksave.sav");
     if (!f) { showToast("Ошибка сохранения!"); return; }
     f << playerPos.x << " " << playerPos.y << " " << playerPos.z << " "
       << yaw << " " << pitch << " " << hp << " " << money << " "
@@ -257,7 +264,6 @@ void Game::update(float dt) {
 
     world.updateDynamicNPCs(timeSec, dt, playerPos);
 
-    // Spatial ambient audio mixing
     float dFire = len3(playerPos - world.campfirePos);
     bool inBunker = (playerPos.x < -44.5f && playerPos.y < -0.5f);
     float windG = (state == GameState::MAIN_MENU) ? 0.35f : (inBunker ? 0.04f : 0.32f);
@@ -267,7 +273,6 @@ void Game::update(float dt) {
     gAudio.update();
 
     if (state == GameState::PLAYING) {
-        // Movement
         bool run = (keys[VK_SHIFT] != 0) && stamina > 6.0f;
         bool crouch = (keys[VK_CONTROL] != 0);
         float spd = crouch ? 2.1f : (run ? 7.6f : 4.2f);
@@ -291,7 +296,6 @@ void Game::update(float dt) {
             stamina = std::min(100.0f, stamina + 20.0f * dt);
         }
 
-        // Slide along X and Z colliders
         float pr = 0.42f;
         float nx = std::clamp(playerPos.x + move.x * dt, -53.2f, 52.0f);
         float nz = std::clamp(playerPos.z + move.z * dt, -40.0f, 40.0f);
@@ -307,14 +311,12 @@ void Game::update(float dt) {
         if (!hits(nx, playerPos.z)) playerPos.x = nx;
         if (!hits(playerPos.x, nz)) playerPos.z = nz;
 
-        // Gravity & ground height (smooth ramp into Sidorovich bunker!)
         if (keys[VK_SPACE] && onGround) { playerVel.y = 5.4f; onGround = false; }
         playerVel.y -= 14.5f * dt;
         playerPos.y += playerVel.y * dt;
         float gy = world.getTerrainHeight(playerPos.x, playerPos.z);
         if (playerPos.y <= gy) { playerPos.y = gy; playerVel.y = 0; onGround = true; }
 
-        // Radiation / Electro anomalies
         float minAn = 999.0f;
         for (int i = 0; i < 2; ++i) minAn = std::min(minAn, len3(playerPos - world.anomalyPos[i]));
         if (minAn < 8.5f) {
@@ -334,8 +336,6 @@ void Game::update(float dt) {
         if (hp <= 0) { hp = 0; state = GameState::DEAD; }
         if (mouseClicked) shoot();
     }
-
-    // Don't reset mouseClicked before UI reads it — UI clears at end of render()
 }
 
 void Game::renderShadowPass() {
@@ -381,7 +381,6 @@ void Game::renderWorldPass(const Vec3& camPos, const Vec3& camTarget, float fovR
     Mat4 lp = Mat4::ortho(-52.0f, 52.0f, -52.0f, 52.0f, 10.0f, 140.0f);
     Mat4 ls = Mat4::mul(lp, lv);
 
-    // 1. Skybox
     glDepthFunc(GL_LEQUAL);
     glUseProgram(shSky);
     Mat4 vrp = Mat4::mul(proj, Mat4::stripTranslation(view));
@@ -392,7 +391,6 @@ void Game::renderWorldPass(const Vec3& camPos, const Vec3& camTarget, float fovR
     glDrawArrays(GL_TRIANGLES, 0, 36);
     glDepthFunc(GL_LESS);
 
-    // 2. World geometry with normal mapping + 2048x2048 PCF shadows + dynamic lights!
     glUseProgram(shWorld);
     Mat4 id = Mat4::identity();
     glUniformMatrix4fv(glGetUniformLocation(shWorld, "uVP"), 1, GL_FALSE, vp.m);
@@ -462,10 +460,8 @@ void Game::renderMinimap(float mx, float my, float sz) {
     float cx = mx + sz*0.5f, cy = my + sz*0.5f;
     float sc = sz / 110.0f;
     auto mp = [&](float wx, float wz) -> Vec2 { return {cx + wx*sc, cy + wz*sc}; };
-    // Road strip
     Vec2 r0 = mp(-45, -3.5f), r1 = mp(45, 3.5f);
     ui.rect(r0.x, r0.y, r1.x-r0.x, r1.y-r0.y, 0.30f, 0.24f, 0.18f, 0.7f);
-    // Houses
     struct Box2 { float x,z,w,d; };
     Box2 hs[] = {{-18.3f,-11.8f,9.6f,7.6f},{6.6f,-11.4f,10.6f,7.4f},{24.5f,-11.5f,10.8f,7.6f},
                  {-34.0f,5.4f,9.2f,7.2f},{-20.2f,14.6f,7.4f,12.2f},{-0.3f,11.6f,9.4f,7.8f},{20.0f,11.5f,9.8f,7.6f}};
@@ -473,21 +469,17 @@ void Game::renderMinimap(float mx, float my, float sz) {
         Vec2 p0 = mp(h.x-h.w*0.5f, h.z-h.d*0.5f);
         ui.rect(p0.x, p0.y, h.w*sc, h.d*sc, 0.45f, 0.42f, 0.38f, 0.88f);
     }
-    // Bunker marker (green)
     Vec2 bp = mp(-49.0f, -11.5f);
     ui.rect(bp.x-4, bp.y-4, 8, 8, 0.25f, 0.90f, 0.40f, 1.0f);
-    // NPC dots
     for (auto& n : world.npcs) {
         Vec2 p = mp(n.pos.x, n.pos.z);
         if (n.isSidorovich) ui.rect(p.x-3, p.y-3, 6, 6, 0.2f, 1.0f, 0.35f, 1.0f);
         else ui.rect(p.x-2, p.y-2, 4, 4, 0.95f, 0.82f, 0.25f, 1.0f);
     }
-    // Artifact dot
     if (!world.artifactTaken) {
         Vec2 ap = mp(world.artifactPos.x, world.artifactPos.z);
         ui.rect(ap.x-3, ap.y-3, 6, 6, 0.3f, 0.85f, 1.0f, 1.0f);
     }
-    // Player dot & direction tick
     Vec2 pp = mp(playerPos.x, playerPos.z);
     ui.line(pp.x, pp.y, pp.x + std::sin(yaw)*9.0f, pp.y + std::cos(yaw)*9.0f, 2.0f, 1.0f, 0.95f, 0.7f, 1.0f);
     ui.rect(pp.x-3, pp.y-3, 6, 6, 1.0f, 1.0f, 1.0f, 1.0f);
@@ -513,16 +505,13 @@ void Game::renderUI() {
         if (ui.button(bx, by+3*gap, bw, bh, "ВЫХОД", mouseX, mouseY, mouseClicked)) wantQuit = true;
         ui.text(46, H - 38, "Деревня новичков • Бункер Сидоровича • Динамические тени • HDR", 0.85f, 0.72f, 0.68f, 0.60f, 0.85f);
     } else if (state == GameState::PLAYING) {
-        // Crosshair
         float cx = W*0.5f, cy = H*0.5f, g = 6 + recoil*240;
         ui.rect(cx-g-8, cy-1, 8, 2, 0.9f, 0.85f, 0.65f, 0.8f);
         ui.rect(cx+g, cy-1, 8, 2, 0.9f, 0.85f, 0.65f, 0.8f);
         ui.rect(cx-1, cy-g-8, 2, 8, 0.9f, 0.85f, 0.65f, 0.8f);
         ui.rect(cx-1, cy+g, 2, 8, 0.9f, 0.85f, 0.65f, 0.8f);
-        // Minimap (top-left like SoC!)
         renderMinimap(16, 16, 165);
         ui.text(22, 188, "КОРДОН — ДЕРЕВНЯ НОВИЧКОВ", 0.82f, 0.85f, 0.80f, 0.66f);
-        // Bottom-left Health / Stamina / Rad
         ui.rect(16, H-96, 230, 80, 0.05f, 0.05f, 0.05f, 0.78f);
         ui.border(16, H-96, 230, 80, 1.5f, 0.45f, 0.42f, 0.35f, 0.9f);
         ui.text(26, H-88, "ЗДОРОВЬЕ", 0.78f, 0.85f, 0.82f, 0.75f);
@@ -532,7 +521,6 @@ void Game::renderUI() {
         ui.rect(26, H-46, 210*(stamina/100.0f), 8, 0.25f, 0.78f, 0.32f, 1.0f);
         char rb[64]; std::snprintf(rb, sizeof(rb), "РАД: %.0f%%   %d RU", rad*100.0f, (int)money);
         ui.text(26, H-32, rb, 0.8f, 0.92f, 0.78f, 0.38f);
-        // Bottom-right Weapon & Ammo
         ui.rect(W-240, H-84, 224, 68, 0.05f, 0.05f, 0.05f, 0.78f);
         ui.border(W-240, H-84, 224, 68, 1.5f, 0.45f, 0.42f, 0.35f, 0.9f);
         const char* wn = (weapon==1) ? "БОЛТ [1]" : (weapon==2 ? "ПМм 9x18 [2]" : "АКС-74У [3]");
@@ -541,7 +529,6 @@ void Game::renderUI() {
         if (weapon==1) std::snprintf(ab, sizeof(ab), "БЕСКОН.   [L] ФОНАРЬ:%s", flashlightOn?"ВКЛ":"ВЫКЛ");
         else std::snprintf(ab, sizeof(ab), "ПАТР: %d   [L] ФОНАРЬ:%s", (weapon==2?ammoPM:ammoAK), flashlightOn?"ВКЛ":"ВЫКЛ");
         ui.text(W-226, H-44, ab, 0.82f, 0.82f, 0.80f, 0.74f);
-        // Contextual interact prompt
         std::string prompt;
         if (!world.artifactTaken && len3(playerPos - world.artifactPos) < 2.8f) prompt = "[F] Взять артефакт «Медуза»";
         else if (!world.stashTaken && len3(playerPos - world.stashPos) < 2.8f) prompt = "[F] Обыскать тайник";
@@ -558,12 +545,13 @@ void Game::renderUI() {
             ui.rect(cx-280, 20, 560, 38, 0.05f, 0.05f, 0.05f, 0.82f);
             ui.textCenter(cx, 28, toastText, 0.9f, 0.95f, 0.85f, 0.52f);
         }
-        // Simple 2D viewmodel weapon silhouette (adds awesome SoC FPS feel!)
         float bob = std::sin(timeSec*5.0f)*3.0f + recoil*260.0f;
         if (weapon == 2) {
+            if (recoil > 0.015f) ui.rect(W*0.625f-18, H*0.63f+bob-20, 56, 44, 1.0f, 0.78f, 0.25f, 0.72f);
             ui.rect(W*0.64f, H*0.68f+bob, 48, 180, 0.14f, 0.14f, 0.15f, 1.0f);
             ui.rect(W*0.625f, H*0.66f+bob, 72, 42, 0.22f, 0.22f, 0.24f, 1.0f);
         } else if (weapon == 3) {
+            if (recoil > 0.013f) ui.rect(W*0.58f, H*0.62f+bob-12, 62, 52, 1.0f, 0.78f, 0.25f, 0.72f);
             ui.rect(W*0.60f, H*0.65f+bob, 190, 54, 0.13f, 0.13f, 0.14f, 1.0f);
             ui.rect(W*0.62f, H*0.70f+bob, 75, 110, 0.38f, 0.21f, 0.10f, 1.0f);
             ui.rect(W*0.70f, H*0.62f+bob, 28, 140, 0.16f, 0.14f, 0.12f, 1.0f);
@@ -595,9 +583,9 @@ void Game::renderUI() {
             state = menuWasPlaying ? GameState::PAUSED : GameState::MAIN_MENU;
     } else if (state == GameState::INVENTORY) {
         ui.rect(0, 0, W, H, 0, 0, 0, 0.65f);
-        float px = W*0.5f-260, py = 80;
-        ui.rect(px, py, 520, H-160, 0.06f, 0.06f, 0.06f, 0.94f);
-        ui.border(px, py, 520, H-160, 2.0f, 0.65f, 0.55f, 0.35f, 1.0f);
+        float px = W*0.5f-260, py = 80, ph = H - 160;
+        ui.rect(px, py, 520, ph, 0.06f, 0.06f, 0.06f, 0.94f);
+        ui.border(px, py, 520, ph, 2.0f, 0.65f, 0.55f, 0.35f, 1.0f);
         ui.textCenter(W*0.5f, py+16, "ИНВЕНТАРЬ — " + std::to_string((int)money) + " RU", 1.2f, 0.95f, 0.8f, 0.4f);
         float iy = py + 62;
         for (size_t i = 0; i < inv.size(); ++i) {
@@ -613,7 +601,7 @@ void Game::renderUI() {
             iy += 46;
         }
         inv.erase(std::remove_if(inv.begin(), inv.end(), [](const ItemSlot& s){ return s.qty <= 0; }), inv.end());
-        if (ui.button(px+160, py+H-220, 200, 40, "ЗАКРЫТЬ (I)", mouseX, mouseY, mouseClicked)) state = GameState::PLAYING;
+        if (ui.button(px+160, py + ph - 56, 200, 40, "ЗАКРЫТЬ (I)", mouseX, mouseY, mouseClicked)) state = GameState::PLAYING;
     } else if (state == GameState::PDA) {
         ui.rect(0, 0, W, H, 0, 0, 0, 0.72f);
         float px = W*0.5f-360, py = 70;
@@ -706,9 +694,8 @@ void Game::render() {
     renderShadowPass();
 
     Vec3 camPos, camTarget;
-    float fov = 1.08f; // ~62 deg vertical FOV
+    float fov = 1.08f;
     if (state == GameState::MAIN_MENU) {
-        // Atmospheric cinematic camera slowly drifting over Rookie Village!
         float a = std::sin(timeSec * 0.14f);
         camPos    = { 32.0f + a * 8.0f, 11.5f + std::cos(timeSec*0.1f)*1.5f, 16.0f - a * 4.0f };
         camTarget = { -4.0f, 1.5f, -3.5f };

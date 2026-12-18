@@ -1,5 +1,6 @@
 #pragma once
 #include "gl_loader.h"
+#include <mmsystem.h>
 #include <string>
 #include <vector>
 #include <map>
@@ -48,11 +49,11 @@ private:
     float windG = 0.35f, bunkerG = 0.0f, fireG = 0.0f;
     size_t windPos = 0, bunkerPos = 0, firePos = 0;
     float masterVol = 0.75f;
-    void* hWaveOut = nullptr;
+    HWAVEOUT hWaveOut = nullptr;
     static const int NUM_BUFS = 3;
     static const int BUF_SAMPLES = 2048;
     int16_t buffers[NUM_BUFS][BUF_SAMPLES];
-    uint8_t hdrs[NUM_BUFS][64];
+    WAVEHDR hdrs[NUM_BUFS];
     bool ready = false;
     void fillBuffer(int idx);
 };

@@ -1,5 +1,4 @@
 #include "assets.h"
-#include <mmsystem.h>
 #include <fstream>
 #include <sstream>
 #include <algorithm>
@@ -198,19 +197,16 @@ bool AudioMixer::init() {
     wfx.wBitsPerSample = 16;
     wfx.nBlockAlign = 2;
     wfx.nAvgBytesPerSec = 44100;
-    HWAVEOUT hwo = nullptr;
-    if (waveOutOpen(&hwo, WAVE_MAPPER, &wfx, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR)
+    if (waveOutOpen(&hWaveOut, WAVE_MAPPER, &wfx, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR)
         return false;
-    hWaveOut = hwo;
     std::memset(hdrs, 0, sizeof(hdrs));
     std::memset(buffers, 0, sizeof(buffers));
     for (int i = 0; i < NUM_BUFS; ++i) {
-        WAVEHDR* wh = (WAVEHDR*)hdrs[i];
-        wh->lpData = (LPSTR)buffers[i];
-        wh->dwBufferLength = BUF_SAMPLES * 2;
-        waveOutPrepareHeader(hwo, wh, sizeof(WAVEHDR));
+        hdrs[i].lpData = (LPSTR)buffers[i];
+        hdrs[i].dwBufferLength = BUF_SAMPLES * 2;
+        waveOutPrepareHeader(hWaveOut, &hdrs[i], sizeof(WAVEHDR));
         fillBuffer(i);
-        waveOutWrite(hwo, wh, sizeof(WAVEHDR));
+        waveOutWrite(hWaveOut, &hdrs[i], sizeof(WAVEHDR));
     }
     ready = true;
     return true;
@@ -218,10 +214,10 @@ bool AudioMixer::init() {
 
 void AudioMixer::shutdown() {
     if (!ready) return;
-    HWAVEOUT hwo = (HWAVEOUT)hWaveOut;
-    waveOutReset(hwo);
-    for (int i = 0; i < NUM_BUFS; ++i) waveOutUnprepareHeader(hwo, (WAVEHDR*)hdrs[i], sizeof(WAVEHDR));
-    waveOutClose(hwo);
+    waveOutReset(hWaveOut);
+    for (int i = 0; i < NUM_BUFS; ++i) waveOutUnprepareHeader(hWaveOut, &hdrs[i], sizeof(WAVEHDR));
+    waveOutClose(hWaveOut);
+    hWaveOut = nullptr;
     ready = false;
 }
 
@@ -230,21 +226,21 @@ void AudioMixer::loadClip(const std::string& name, const std::string& rel) {
     if (!f) return;
     char id[4]; f.read(id, 4);
     if (std::strncmp(id, "RIFF", 4) != 0) return;
-    uint32_t tmp; f.read((char*)&tmp, 4); f.read(id, 4);
+    uint32_t tmp = 0; f.read((char*)&tmp, 4); f.read(id, 4);
     SoundClip clip;
     while (f.read(id, 4)) {
         uint32_t sz = 0; f.read((char*)&sz, 4);
         if (std::strncmp(id, "fmt ", 4) == 0) {
-            uint16_t fmt, ch; uint32_t sr;
+            uint16_t fmt = 0, ch = 0; uint32_t sr = 22050;
             f.read((char*)&fmt, 2); f.read((char*)&ch, 2); f.read((char*)&sr, 4);
             clip.sampleRate = (int)sr;
-            if (sz > 8) f.seekg(sz - 8, std::ios::cur);
+            if (sz > 8) f.seekg((std::streamoff)(sz - 8), std::ios::cur);
         } else if (std::strncmp(id, "data", 4) == 0) {
             clip.samples.resize(sz / 2);
-            f.read((char*)clip.samples.data(), sz);
+            f.read((char*)clip.samples.data(), (std::streamsize)sz);
             break;
         } else {
-            f.seekg(sz, std::ios::cur);
+            f.seekg((std::streamoff)sz, std::ios::cur);
         }
     }
     if (!clip.samples.empty()) clips[name] = std::move(clip);
@@ -291,12 +287,10 @@ void AudioMixer::fillBuffer(int idx) {
 
 void AudioMixer::update() {
     if (!ready) return;
-    HWAVEOUT hwo = (HWAVEOUT)hWaveOut;
     for (int i = 0; i < NUM_BUFS; ++i) {
-        WAVEHDR* wh = (WAVEHDR*)hdrs[i];
-        if (wh->dwFlags & WHDR_DONE) {
+        if (hdrs[i].dwFlags & WHDR_DONE) {
             fillBuffer(i);
-            waveOutWrite(hwo, wh, sizeof(WAVEHDR));
+            waveOutWrite(hWaveOut, &hdrs[i], sizeof(WAVEHDR));
         }
     }
 }

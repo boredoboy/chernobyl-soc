@@ -75,29 +75,28 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         gGame.rightClicked = true;
         return 0;
     }
-    return DefWindowProcA(h, msg, wp, lp);
+    return DefWindowProcW(h, msg, wp, lp);
 }
 
 int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
     gBasePath = detectExeDir();
-    // If exe is inside bin/, parent folder holds gamedata/ and fsgame.ltx
     if (GetFileAttributesA((gBasePath + "/gamedata").c_str()) == INVALID_FILE_ATTRIBUTES) {
         size_t p = gBasePath.find_last_of("\\/");
         if (p != std::string::npos) gBasePath = gBasePath.substr(0, p);
     }
 
-    WNDCLASSA wc = {};
+    WNDCLASSW wc = {};
     wc.style = CS_OWNDC;
     wc.lpfnWndProc = WndProc;
     wc.hInstance = hInst;
-    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.lpszClassName = "ChernobylSoC_Class";
-    RegisterClassA(&wc);
+    wc.hCursor = LoadCursorW(nullptr, (LPCWSTR)IDC_ARROW);
+    wc.lpszClassName = L"ChernobylSoC_Class";
+    RegisterClassW(&wc);
 
     int initW = 1280, initH = 720;
     RECT rc = { 0, 0, initW, initH };
     AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
-    gHwnd = CreateWindowExA(0, wc.lpszClassName, "S.T.A.L.K.E.R.: Тень Чернобыля [No SSE 4.2]",
+    gHwnd = CreateWindowExW(0, wc.lpszClassName, L"S.T.A.L.K.E.R.: Тень Чернобыля [No SSE 4.2]",
                             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
                             CW_USEDEFAULT, CW_USEDEFAULT,
                             rc.right - rc.left, rc.bottom - rc.top,
@@ -125,11 +124,16 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
             0
         };
         HGLRC tryRC = wglCreateContextAttribsARB(hdc, nullptr, attribs);
-        if (tryRC) { wglMakeCurrent(nullptr, nullptr); wglDeleteContext(tmpRC); rc33 = tryRC; wglMakeCurrent(hdc, rc33); }
+        if (tryRC) {
+            wglMakeCurrent(nullptr, nullptr);
+            wglDeleteContext(tmpRC);
+            rc33 = tryRC;
+            wglMakeCurrent(hdc, rc33);
+        }
     }
 
     if (!loadOpenGLFunctions()) {
-        MessageBoxA(gHwnd, "OpenGL 3.3 Core не поддерживается видеодрайвером.", "X-Ray Error", MB_ICONERROR);
+        MessageBoxW(gHwnd, L"OpenGL 3.3 Core не поддерживается видеодрайвером.", L"X-Ray Error", MB_ICONERROR);
         return 1;
     }
 
@@ -141,9 +145,9 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
 
     while (gRunning && !gGame.wantQuit) {
         MSG msg;
-        while (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) {
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             TranslateMessage(&msg);
-            DispatchMessageA(&msg);
+            DispatchMessageW(&msg);
         }
         QueryPerformanceCounter(&now);
         float dt = (float)(now.QuadPart - last.QuadPart) / (float)freq.QuadPart;

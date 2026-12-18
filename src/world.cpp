@@ -2,16 +2,18 @@
 #include "assets.h"
 #include <cmath>
 #include <algorithm>
+#include <initializer_list>
 
 static const float PI = 3.14159265f;
 
-void MeshBatch::upload() {
+void MeshBatch::upload(bool dynamic) {
     if (verts.empty()) { vertCount = 0; return; }
     if (!vao) glGenVertexArrays(1, &vao);
     if (!vbo) glGenBuffers(1, &vbo);
     glBindVertexArray(vao);
     glBindBuffer(GL_ARRAY_BUFFER, vbo);
-    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(verts.size() * sizeof(WorldVertex)), verts.data(), GL_STATIC_DRAW);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(verts.size() * sizeof(WorldVertex)), verts.data(),
+                 dynamic ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW);
     glEnableVertexAttribArray(0);
     glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(WorldVertex), (void*)0);
     glEnableVertexAttribArray(1);
@@ -59,7 +61,6 @@ static void addBox(MeshBatch& m, Vec3 mn, Vec3 mx, float uvScale = 0.5f,
     };
     if (std::fabs(yaw) > 1e-4f) for (int i=0;i<8;++i) p[i] = rotPt(p[i], pivot, yaw);
     float sx = (mx.x - mn.x) * uvScale, sy = (mx.y - mn.y) * uvScale, sz = (mx.z - mn.z) * uvScale;
-    // Front (+Z), Back (-Z), Right (+X), Left (-X), Top (+Y), Bottom (-Y)
     pushQuad(m, p[4], p[5], p[6], p[7], {0,0}, {sx,0}, {sx,sy}, {0,sy}, col, flag);
     pushQuad(m, p[1], p[0], p[3], p[2], {0,0}, {sx,0}, {sx,sy}, {0,sy}, col, flag);
     pushQuad(m, p[5], p[1], p[2], p[6], {0,0}, {sz,0}, {sz,sy}, {0,sy}, col, flag);
@@ -78,7 +79,6 @@ static void addFence(World& w, float x0, float z0, float x1, float z1, float h =
     if (L < 0.1f) return;
     Vec3 a0 = {x0, 0, z0}, a1 = {x1, 0, z1}, b1 = {x1, h, z1}, b0 = {x0, h, z0};
     pushQuad(w.fenceWood, a0, a1, b1, b0, {0,0}, {L*0.45f,0}, {L*0.45f,1.0f}, {0,1.0f}, {0.95f,0.95f,0.93f});
-    // Concrete posts every ~2.8 m
     int n = std::max(2, (int)(L / 2.8f) + 1);
     for (int i = 0; i < n; ++i) {
         float t = (float)i / (n - 1);
@@ -112,32 +112,28 @@ static void addCylinder(MeshBatch& m, Vec3 base, float rBot, float rTop, float h
         Vec3 t0 = {base.x+std::cos(a0)*rTop, base.y+h, base.z+std::sin(a0)*rTop};
         pushQuad(m, b0, b1, t1, t0, {(float)i/segs,0}, {(float)(i+1)/segs,0}, {(float)(i+1)/segs,1}, {(float)i/segs,1}, col);
     }
-    // Top cap
     for (int i = 0; i < segs; ++i) {
         float a0 = 2*PI*i/segs, a1 = 2*PI*(i+1)/segs;
         Vec3 c = {base.x, base.y+h, base.z};
         Vec3 t0 = {base.x+std::cos(a0)*rTop, base.y+h, base.z+std::sin(a0)*rTop};
         Vec3 t1 = {base.x+std::cos(a1)*rTop, base.y+h, base.z+std::sin(a1)*rTop};
-        pushTri(m, c, t0, t1, {0,1,0}, {0.5f,0.5f}, {0.5f+0.5f*std::cos(a0),0.5f+0.5f*std::sin(a0)}, {0.5f+0.5f*std::cos(a1),0.5f+0.5f*std::sin(a1)}, col);
+        pushTri(m, c, t0, t1, {0,1,0}, {0.5f,0.5f},
+                {0.5f+0.5f*std::cos(a0),0.5f+0.5f*std::sin(a0)},
+                {0.5f+0.5f*std::cos(a1),0.5f+0.5f*std::sin(a1)}, col);
     }
 }
 
 static void addHouse(World& w, MeshBatch& wallBatch, float cx, float cz, float wx, float dz,
                      float wallH, float ridgeH, bool ridgeAlongX, int roofState,
-                     float porchDir = 0 /*0=none, 1=south, -1=north*/) {
-    // Concrete foundation plinth
+                     float porchDir = 0.0f) {
     addBox(w.concrete, {cx-wx*0.5f-0.12f, -0.3f, cz-dz*0.5f-0.12f},
                        {cx+wx*0.5f+0.12f, 0.45f, cz+dz*0.5f+0.12f}, 0.4f);
-    // Main solid house shell
     addBox(wallBatch, {cx-wx*0.5f, 0.45f, cz-dz*0.5f},
                       {cx+wx*0.5f, wallH, cz+dz*0.5f}, 0.35f);
     addBoxCollider(w, cx, cz, wx*0.5f + 0.12f, dz*0.5f + 0.12f, 0.0f, wallH);
 
-    // Gable ends & dark interior attic box (seen through holes in roof!)
     addBox(w.darkWood, {cx-wx*0.44f, wallH-0.25f, cz-dz*0.44f},
                        {cx+wx*0.44f, wallH+0.12f, cz+dz*0.44f}, 0.5f, {0.35f,0.32f,0.28f});
-
-    // Chimney
     addBox(w.brick, {cx-0.55f, wallH, cz-0.45f}, {cx+0.25f, wallH+ridgeH+0.9f, cz+0.35f}, 0.6f);
 
     float ov = 0.45f;
@@ -145,12 +141,10 @@ static void addHouse(World& w, MeshBatch& wallBatch, float cx, float cz, float w
     float topY = wallH + ridgeH;
 
     if (ridgeAlongX) {
-        // Gable triangles at west & east
         Vec3 wl = {cx-wx*0.5f, wallH, cz+dz*0.5f}, wr = {cx-wx*0.5f, wallH, cz-dz*0.5f}, wt = {cx-wx*0.5f, topY, cz};
         Vec3 el = {cx+wx*0.5f, wallH, cz-dz*0.5f}, er = {cx+wx*0.5f, wallH, cz+dz*0.5f}, et = {cx+wx*0.5f, topY, cz};
         pushTri(w.darkWood, wl, wt, wr, {-1,0,0}, {0,0},{0.5f,1},{1,0}, {0.82f,0.8f,0.75f});
         pushTri(w.darkWood, el, et, er, {1,0,0}, {0,0},{0.5f,1},{1,0}, {0.82f,0.8f,0.75f});
-        // Wooden rafters every ~1.2m (ALWAYS visible on ruined roofs like input_file_1 & 2!)
         int nr = std::max(5, (int)(wx / 1.15f));
         for (int i = 0; i <= nr; ++i) {
             float rx = cx - wx*0.5f + (wx * i) / nr;
@@ -159,7 +153,6 @@ static void addHouse(World& w, MeshBatch& wallBatch, float cx, float cz, float w
             pushQuad(w.darkWood, {rN.x-0.05f,rN.y,rN.z}, {rN.x+0.05f,rN.y,rN.z}, {rT.x+0.05f,rT.y,rT.z}, {rT.x-0.05f,rT.y,rT.z}, {0,0},{1,0},{1,3},{0,3}, {0.72f,0.62f,0.52f});
             pushQuad(w.darkWood, {rT.x-0.05f,rT.y,rT.z}, {rT.x+0.05f,rT.y,rT.z}, {rS.x+0.05f,rS.y,rS.z}, {rS.x-0.05f,rS.y,rS.z}, {0,0},{1,0},{1,3},{0,3}, {0.72f,0.62f,0.52f});
         }
-        // Horizontal purlins
         for (int k = 1; k <= 3; ++k) {
             float f = k / 4.0f;
             float py = topY + (eaveY - topY) * f;
@@ -167,7 +160,6 @@ static void addHouse(World& w, MeshBatch& wallBatch, float cx, float cz, float w
             addBox(w.darkWood, {cx-wx*0.5f-ov, py-0.04f, pzN-0.04f}, {cx+wx*0.5f+ov, py+0.04f, pzN+0.04f});
             addBox(w.darkWood, {cx-wx*0.5f-ov, py-0.04f, pzS-0.04f}, {cx+wx*0.5f+ov, py+0.04f, pzS+0.04f});
         }
-        // Slate sheet panels (selective holes based on roofState!)
         int nx = 7;
         for (int ix = 0; ix < nx; ++ix) {
             float x0 = cx - wx*0.5f - ov + (wx + 2*ov) * ix / nx;
@@ -186,7 +178,6 @@ static void addHouse(World& w, MeshBatch& wallBatch, float cx, float cz, float w
             }
         }
     } else {
-        // Ridge along Z (House S1!)
         Vec3 nl = {cx-wx*0.5f, wallH, cz-dz*0.5f}, nr = {cx+wx*0.5f, wallH, cz-dz*0.5f}, nt = {cx, topY, cz-dz*0.5f};
         Vec3 sl = {cx+wx*0.5f, wallH, cz+dz*0.5f}, sr = {cx-wx*0.5f, wallH, cz+dz*0.5f}, st = {cx, topY, cz+dz*0.5f};
         pushTri(w.darkWood, nl, nt, nr, {0,0,-1}, {0,0},{0.5f,1},{1,0}, {0.82f,0.8f,0.75f});
@@ -207,7 +198,6 @@ static void addHouse(World& w, MeshBatch& wallBatch, float cx, float cz, float w
         }
     }
 
-    // Dark recessed windows around house perimeter
     for (int i = -1; i <= 1; i += 2) {
         if (wx > 6.5f) {
             float wxp = cx + i * wx * 0.25f;
@@ -218,13 +208,11 @@ static void addHouse(World& w, MeshBatch& wallBatch, float cx, float cz, float w
         }
     }
 
-    // Concrete porch + wooden pergola awning (input_file_7.jpeg!)
     if (porchDir > 0.5f) {
         float pz = cz + dz*0.5f;
         addBox(w.concrete, {cx+1.1f, 0.0f, pz}, {cx+3.3f, 0.72f, pz+1.75f}, 0.6f);
         addBox(w.concrete, {cx+1.5f, 0.0f, pz+1.75f}, {cx+2.9f, 0.36f, pz+2.35f}, 0.6f);
         addBox(w.darkWood, {cx+1.45f, 0.72f, pz-0.02f}, {cx+2.95f, 2.85f, pz+0.08f}, 0.6f, {0.14f,0.13f,0.12f});
-        // Slanted slatted pergola rafters above doorway
         for (int s = 0; s < 6; ++s) {
             float sx = cx + 1.1f + s * 0.42f;
             pushQuad(w.darkWood, {sx-0.05f, 3.05f, pz}, {sx+0.05f, 3.05f, pz},
@@ -238,7 +226,6 @@ static void addTree(World& w, float x, float z, float h, bool leafy, float seed)
     float r = 0.28f + 0.08f * std::sin(seed);
     addCylinder(w.bark, {x, 0, z}, r*1.35f, r*0.48f, h*0.65f, 7);
     addBoxCollider(w, x, z, r*1.2f, r*1.2f, 0.0f, h*0.5f);
-    // Branches
     for (int i = 0; i < 6; ++i) {
         float a = seed + i * (2*PI/6.0f);
         float by = h * (0.35f + 0.08f * i);
@@ -246,7 +233,6 @@ static void addTree(World& w, float x, float z, float h, bool leafy, float seed)
         float bz = z + std::sin(a) * (1.8f + 0.5f * std::sin(seed + i));
         Vec3 b0 = {x, by, z}, b1 = {bx, by + h*0.28f, bz};
         pushQuad(w.bark, {b0.x-0.09f,b0.y,b0.z}, {b0.x+0.09f,b0.y,b0.z}, {b1.x+0.03f,b1.y,b1.z}, {b1.x-0.03f,b1.y,b1.z}, {0,0},{0.5f,0},{0.5f,2},{0,2});
-        // Crossed autumn foliage cards
         float cardSz = leafy ? (2.6f + 0.6f * std::cos(seed+i)) : (1.7f + 0.4f * std::cos(seed+i));
         Vec3 tint = leafy ? Vec3{0.92f, 0.95f, 0.88f} : Vec3{0.46f, 0.42f, 0.36f};
         for (int c = 0; c < 2; ++c) {
@@ -274,8 +260,7 @@ static void addStalkerModel(MeshBatch& m, Vec3 pos, float yaw, bool mask, bool s
     float hScale = fatTrader ? 0.92f : 1.0f;
     float wScale = fatTrader ? 1.48f : 1.0f;
     float hipY = sitting ? 0.42f : 0.88f;
-    Vec3 bodyCol = fatTrader ? Vec3{0.92f, 0.88f, 0.82f} : Vec3{0.85f, 0.87f, 0.78f};
-    // Legs
+    Vec3 bodyCol = fatTrader ? Vec3{0.62f, 0.44f, 0.30f} : Vec3{0.85f, 0.87f, 0.78f};
     if (!sitting) {
         float sw = std::sin(armPhase) * 0.12f;
         addBox(m, {pos.x-0.19f, 0.0f, pos.z-0.10f+sw}, {pos.x-0.04f, hipY, pos.z+0.10f+sw}, 1.0f, bodyCol, yaw, pos);
@@ -284,38 +269,31 @@ static void addStalkerModel(MeshBatch& m, Vec3 pos, float yaw, bool mask, bool s
         addBox(m, {pos.x-0.22f, 0.0f, pos.z+0.08f}, {pos.x-0.04f, 0.48f, pos.z+0.44f}, 1.0f, bodyCol, yaw, pos);
         addBox(m, {pos.x+0.04f, 0.0f, pos.z+0.08f}, {pos.x+0.22f, 0.48f, pos.z+0.44f}, 1.0f, bodyCol, yaw, pos);
     }
-    // Torso
     addBox(m, {pos.x-0.24f*wScale, hipY, pos.z-0.15f*wScale},
               {pos.x+0.24f*wScale, hipY+0.62f*hScale, pos.z+0.15f*wScale}, 1.0f, bodyCol, yaw, pos);
-    // Arms
     float aOff = std::sin(armPhase) * 0.04f;
     addBox(m, {pos.x-0.35f*wScale, hipY+0.14f+aOff, pos.z-0.08f},
               {pos.x-0.23f*wScale, hipY+0.58f*hScale, pos.z+0.12f}, 1.0f, bodyCol, yaw, pos);
     addBox(m, {pos.x+0.23f*wScale, hipY+0.14f-aOff, pos.z-0.08f},
               {pos.x+0.35f*wScale, hipY+0.58f*hScale, pos.z+0.12f}, 1.0f, bodyCol, yaw, pos);
-    // Head + hood/mask
     Vec3 skinCol = mask ? Vec3{0.62f, 0.58f, 0.48f} : Vec3{0.78f, 0.56f, 0.44f};
     addBox(m, {pos.x-0.13f, hipY+0.62f*hScale, pos.z-0.13f},
               {pos.x+0.13f, hipY+0.88f*hScale, pos.z+0.13f}, 1.0f, skinCol, yaw, pos);
     if (!fatTrader) {
-        // Stalker hood
         addBox(m, {pos.x-0.15f, hipY+0.64f*hScale, pos.z-0.15f},
                   {pos.x+0.15f, hipY+0.91f*hScale, pos.z+0.06f}, 1.0f, bodyCol, yaw, pos);
     }
     if (mask) {
-        // Gas mask snout & dark lenses
         addBox(m, {pos.x-0.06f, hipY+0.65f, pos.z+0.12f}, {pos.x+0.06f, hipY+0.74f, pos.z+0.24f}, 1.0f, {0.22f,0.22f,0.22f}, yaw, pos);
         addBox(m, {pos.x-0.10f, hipY+0.75f, pos.z+0.13f}, {pos.x-0.02f, hipY+0.81f, pos.z+0.16f}, 1.0f, {0.06f,0.06f,0.06f}, yaw, pos);
         addBox(m, {pos.x+0.02f, hipY+0.75f, pos.z+0.13f}, {pos.x+0.10f, hipY+0.81f, pos.z+0.16f}, 1.0f, {0.06f,0.06f,0.06f}, yaw, pos);
     }
-    // AK gun across chest for stalkers
     if (!fatTrader && !sitting) {
         addBox(m, {pos.x-0.04f, hipY+0.28f, pos.z+0.16f}, {pos.x+0.42f, hipY+0.36f, pos.z+0.22f}, 1.0f, {0.14f,0.14f,0.14f}, yaw, pos);
     }
 }
 
 float World::getTerrainHeight(float x, float z) const {
-    // Underground Sidorovich Bunker ramp & floor on the west side (-41..-55, z=-15..-7)
     if (x < -40.5f && x > -56.0f && z > -15.5f && z < -7.5f) {
         if (x > -45.5f) {
             float t = (-40.5f - x) / 5.0f;
@@ -323,14 +301,12 @@ float World::getTerrainHeight(float x, float z) const {
         }
         return -2.8f;
     }
-    // Gentle hills encircling Rookie Village (keeping village floor completely flat y=0!)
     float dEdge = std::max({std::fabs(x) - 42.0f, std::fabs(z) - 27.0f, 0.0f});
     float h = 0.0f;
     if (dEdge > 0.0f) {
         h = (dEdge * 0.24f) + 1.15f * std::sin(x * 0.075f) * std::cos(z * 0.085f) * std::min(1.0f, dEdge / 14.0f);
         if (h > 14.0f) h = 14.0f;
     }
-    // Small hill mound covering Sidorovich bunker roof
     float bx = x + 50.5f, bz = z + 11.5f;
     float bd = std::sqrt(bx*bx + bz*bz);
     if (bd < 11.0f && !(x > -45.5f && z > -14.2f && z < -8.8f)) {
@@ -340,7 +316,6 @@ float World::getTerrainHeight(float x, float z) const {
 }
 
 void World::build() {
-    // Load 512x512 textures + normal maps from gamedata/
     GLuint flatNrm = loadTextureTGA("gamedata/textures/flat_nrm.tga");
     terrain.texAlbedo   = loadTextureTGA("gamedata/textures/terrain/terrain_autumn_grass.tga");
     terrain.texNormal   = loadTextureTGA("gamedata/textures/terrain/terrain_autumn_grass_nrm.tga");
@@ -389,7 +364,6 @@ void World::build() {
     emissive.hasNormal     = false;
     emissive.castsShadow   = false;
 
-    // 1. Terrain mesh (-88..+88 X, -70..+70 Z, exact road blend & hills)
     const int NX = 88, NZ = 70;
     for (int iz = 0; iz < NZ; ++iz) {
         for (int ix = 0; ix < NX; ++ix) {
@@ -397,14 +371,12 @@ void World::build() {
             float z0 = -70.0f + iz * 2.0f, z1 = z0 + 2.0f;
             auto makeV = [&](float x, float z) -> WorldVertex {
                 float y = getTerrainHeight(x, z);
-                // Cut open mouth of bunker ramp seamlessly
                 if (x < -45.5f && x > -55.0f && z > -15.0f && z < -8.0f) y = -2.8f;
                 float hx = getTerrainHeight(x+0.5f, z) - getTerrainHeight(x-0.5f, z);
                 float hz = getTerrainHeight(x, z+0.5f) - getTerrainHeight(x, z-0.5f);
                 Vec3 n = norm3({-hx, 1.0f, -hz});
                 float road = 1.0f - std::clamp((std::fabs(z) - 2.9f) / 1.9f, 0.0f, 1.0f);
                 if (x < -46.0f) road = 0.0f;
-                // Side path to bunker
                 if (x < -38.0f && x > -46.0f && z < -1.0f && z > -13.0f) road = std::max(road, 0.72f);
                 float dark = (x > -24 && x < 24 && std::fabs(z) < 2.2f) ? 0.35f : 0.0f;
                 return {x,y,z, n.x,n.y,n.z, x*0.24f,z*0.24f, road, dark, 0.0f, 3.0f};
@@ -415,30 +387,26 @@ void World::build() {
         }
     }
 
-    // 2. EXACT 7 HOUSES from input_file_1.jpeg!
-    addHouse(*this, plasterCream, -18.3f, -11.8f, 9.6f, 7.6f, 3.3f, 2.2f, true, 2, 0);   // N1 ruined
-    addHouse(*this, brick,          6.6f, -11.4f, 10.6f, 7.4f, 3.6f, 2.5f, true, 1, 1);  // N2 Wolf's brick house + pergola porch!
-    // Add cream plaster west side overlay on N2 matching input_file_4.jpeg!
+    addHouse(*this, plasterCream, -18.3f, -11.8f, 9.6f, 7.6f, 3.3f, 2.2f, true, 2, 0.0f);
+    addHouse(*this, brick,          6.6f, -11.4f, 10.6f, 7.4f, 3.6f, 2.5f, true, 1, 1.0f);
     pushQuad(plasterCream, {1.26f,0.45f,-15.1f}, {1.26f,0.45f,-7.7f}, {1.26f,3.6f,-7.7f}, {1.26f,3.6f,-15.1f}, {0,0},{2,0},{2,1.2f},{0,1.2f});
     addLadder(darkWood, {1.22f, 0.0f, -10.8f}, 3.85f, PI * 0.5f);
     addCylinder(darkWood, {0.4f, 0.0f, -8.8f}, 0.42f, 0.42f, 0.96f, 12, {0.72f,0.62f,0.52f});
     addBox(crateWood, {-0.15f, 0.0f, -10.2f}, {0.55f, 0.58f, -9.5f}, 1.4f);
 
-    addHouse(*this, woodGreen,     24.5f, -11.5f, 10.8f, 7.6f, 3.3f, 2.3f, true, 0, 0);  // N3 green-blue house
-    addHouse(*this, plasterCream, -34.0f,   5.4f, 9.2f, 7.2f, 3.2f, 2.2f, true, 2, 0);   // S0 ruined west house
-    addHouse(*this, plasterCream, -20.2f,  14.6f, 7.4f, 12.2f, 3.4f, 2.3f, false, 1, 0); // S1 long perpendicular house
-    addHouse(*this, plasterPink,   -0.3f,  11.6f, 9.4f, 7.8f, 3.4f, 2.3f, true, 2, 0);   // S2 PINK plaster ruined house (input_file_2!)
-    // Exact S2 pink wall props from input_file_2.jpeg (ladder, crate, barrel+can, logs)
+    addHouse(*this, woodGreen,     24.5f, -11.5f, 10.8f, 7.6f, 3.3f, 2.3f, true, 0, 0.0f);
+    addHouse(*this, plasterCream, -34.0f,   5.4f, 9.2f, 7.2f, 3.2f, 2.2f, true, 2, 0.0f);
+    addHouse(*this, plasterCream, -20.2f,  14.6f, 7.4f, 12.2f, 3.4f, 2.3f, false, 1, 0.0f);
+    addHouse(*this, plasterPink,   -0.3f,  11.6f, 9.4f, 7.8f, 3.4f, 2.3f, true, 2, 0.0f);
     addLadder(darkWood, {1.6f, 0.0f, 7.55f}, 3.8f, 0.0f);
     addBox(crateWood, {2.85f, 0.0f, 6.95f}, {3.55f, 0.55f, 7.6f}, 1.4f);
     addCylinder(darkWood, {3.85f, 0.0f, 6.2f}, 0.44f, 0.44f, 0.98f, 14, {0.74f,0.64f,0.54f});
-    addCylinder(emissive, {3.85f, 0.98f, 6.2f}, 0.045f, 0.045f, 0.14f, 8, {0.35f,0.7f,0.45f}); // energy drink can!
+    addCylinder(emissive, {3.85f, 0.98f, 6.2f}, 0.045f, 0.045f, 0.14f, 8, {0.35f,0.7f,0.45f});
     for (int i = 0; i < 4; ++i)
         addBox(darkWood, {5.6f, i*0.24f, 6.9f}, {7.4f, (i+1)*0.24f, 7.35f}, 0.7f, {0.78f,0.72f,0.65f});
+    addHouse(*this, plasterCream,  20.0f,  11.5f, 9.8f, 7.6f, 3.3f, 2.3f, true, 1, 0.0f);
 
-    addHouse(*this, plasterCream,  20.0f,  11.5f, 9.8f, 7.6f, 3.3f, 2.3f, true, 1, 0);   // S3 slate holes
-
-    // 3. Brick Cellar next to N2 (input_file_4.jpeg!) & Outhouse near campfire
+    // Brick cellar & outhouse
     addBox(brick, {-4.0f, 0.0f, -15.6f}, {-3.35f, 2.4f, -11.9f}, 0.6f);
     addBox(brick, {-1.45f, 0.0f, -15.6f}, {-0.8f, 2.4f, -11.9f}, 0.6f);
     addBox(brick, {-4.0f, 0.0f, -15.8f}, {-0.8f, 2.5f, -15.2f}, 0.6f);
@@ -446,12 +414,11 @@ void World::build() {
     addBox(darkWood, {-3.35f, 0.0f, -15.2f}, {-1.45f, 2.15f, -13.0f}, 0.6f, {0.06f,0.06f,0.06f});
     addBoxCollider(*this, -2.4f, -13.8f, 1.6f, 1.9f);
 
-    // Outhouse & shed behind campfire
     addBox(woodGreen, {-10.6f, 0.0f, -10.0f}, {-9.2f, 2.2f, -8.4f}, 0.7f, {0.75f,0.7f,0.62f});
     addBox(slateRoof, {-10.8f, 2.2f, -10.2f}, {-9.0f, 2.38f, -8.2f}, 0.7f);
-    addBox(crateWood, {-10.8f, 0.0f, -7.5f}, {-10.1f, 0.55f, -6.8f}, 1.5f); // Stalker stash crate!
+    addBox(crateWood, {-10.8f, 0.0f, -7.5f}, {-10.1f, 0.55f, -6.8f}, 1.5f);
 
-    // 4. Campfire ring (-5.2, -7.6) + logs + glowing fire!
+    // Campfire ring (-5.2, -7.6)
     for (int i = 0; i < 10; ++i) {
         float a = 2*PI*i/10.0f;
         float sx = campfirePos.x + std::cos(a)*0.65f, sz = campfirePos.z + std::sin(a)*0.65f;
@@ -461,63 +428,55 @@ void World::build() {
     addBox(darkWood, {campfirePos.x+1.3f,0,campfirePos.z-0.8f}, {campfirePos.x+1.7f,0.38f,campfirePos.z+1.0f}, 0.6f);
     addBox(emissive, {campfirePos.x-0.25f,0.12f,campfirePos.z-0.25f}, {campfirePos.x+0.25f,0.75f,campfirePos.z+0.25f}, 1.0f, {1.0f,0.48f,0.12f}, 0, campfirePos, 2.0f);
 
-    // 5. SIDOROVICH UNDERGROUND BUNKER (west hill: x=-45..-54, z=-15..-8, y=-2.8)
-    addBox(concrete, {-54.5f, -3.1f, -15.5f}, {-45.0f, -2.75f, -7.5f}, 0.35f); // floor
-    addBox(concrete, {-54.5f, -0.05f, -15.5f}, {-45.0f, 0.38f, -7.5f}, 0.35f); // ceiling
-    addBox(concrete, {-54.8f, -2.8f, -15.5f}, {-54.2f, 0.38f, -7.5f}, 0.35f);  // west back wall
-    addBox(concrete, {-54.5f, -2.8f, -15.8f}, {-45.0f, 0.38f, -15.2f}, 0.35f); // north wall
-    addBox(concrete, {-54.5f, -2.8f, -7.8f}, {-45.0f, 0.38f, -7.2f}, 0.35f);   // south wall
-    // Entrance frame & concrete ramp walls
+    // Sidorovich underground bunker
+    addBox(concrete, {-54.5f, -3.1f, -15.5f}, {-45.0f, -2.75f, -7.5f}, 0.35f);
+    addBox(concrete, {-54.5f, -0.05f, -15.5f}, {-45.0f, 0.38f, -7.5f}, 0.35f);
+    addBox(concrete, {-54.8f, -2.8f, -15.5f}, {-54.2f, 0.38f, -7.5f}, 0.35f);
+    addBox(concrete, {-54.5f, -2.8f, -15.8f}, {-45.0f, 0.38f, -15.2f}, 0.35f);
+    addBox(concrete, {-54.5f, -2.8f, -7.8f}, {-45.0f, 0.38f, -7.2f}, 0.35f);
     addBox(concrete, {-45.5f, -2.8f, -15.5f}, {-44.8f, 0.38f, -12.9f}, 0.4f);
     addBox(concrete, {-45.5f, -2.8f, -10.1f}, {-44.8f, 0.38f, -7.5f}, 0.4f);
     addBox(concrete, {-45.5f, -0.6f, -12.9f}, {-44.8f, 0.38f, -10.1f}, 0.4f);
     addBox(concrete, {-45.0f, -2.8f, -13.2f}, {-40.4f, 0.8f, -12.8f}, 0.4f);
     addBox(concrete, {-45.0f, -2.8f, -10.2f}, {-40.4f, 0.8f, -9.8f}, 0.4f);
-    // Counter desk, shelves, radio, glowing bulb inside bunker
     addBox(darkWood, {-48.4f, -2.8f, -14.8f}, {-47.6f, -1.65f, -8.2f}, 0.6f, {0.65f,0.58f,0.48f});
     addBox(crateWood, {-53.2f, -2.8f, -14.6f}, {-52.1f, -0.8f, -13.4f}, 1.0f);
     addBox(crateWood, {-53.2f, -2.8f, -9.6f}, {-52.1f, -0.8f, -8.4f}, 1.0f);
     addBox(emissive, {-49.4f, -0.55f, -11.7f}, {-49.0f, -0.35f, -11.3f}, 1.0f, {1.0f,0.88f,0.55f}, 0, {-49.2f,-0.45f,-11.5f}, 2.0f);
-    // Colliders for bunker outer walls
     addBoxCollider(*this, -54.5f, -11.5f, 0.4f, 4.2f, -3.5f, 1.0f);
     addBoxCollider(*this, -49.8f, -15.5f, 4.8f, 0.4f, -3.5f, 1.0f);
     addBoxCollider(*this, -49.8f, -7.5f, 4.8f, 0.4f, -3.5f, 1.0f);
-    addBoxCollider(*this, -48.0f, -11.5f, 0.45f, 3.3f, -3.0f, -1.6f); // counter desk barrier
+    addBoxCollider(*this, -48.0f, -11.5f, 0.45f, 3.3f, -3.0f, -1.6f);
     addBoxCollider(*this, -42.7f, -13.0f, 2.3f, 0.3f, -3.0f, 1.0f);
     addBoxCollider(*this, -42.7f, -10.0f, 2.3f, 0.3f, -3.0f, 1.0f);
 
-    // 6. ALL FENCES matching input_file_1.jpeg!
-    // North outer perimeter & dividers
+    // Fences
     addFence(*this, -26.0f, -20.0f, 32.0f, -20.0f);
     addFence(*this, -26.0f, -20.0f, -26.0f, -4.2f);
     addFence(*this,  -5.8f, -20.0f,  -5.8f, -4.2f);
     addFence(*this,  15.8f, -20.0f,  15.8f, -4.2f);
     addFence(*this,  32.0f, -20.0f,  32.0f, -4.2f);
-    // North road-front with gate openings
     addFence(*this, -26.0f, -4.2f, -11.0f, -4.2f);
     addFence(*this,  -8.0f, -4.2f,   1.8f, -4.2f);
     addFence(*this,   4.8f, -4.2f,  14.8f, -4.2f);
     addFence(*this,  16.2f, -4.2f,  23.5f, -4.2f);
     addFence(*this,  26.5f, -4.2f,  32.0f, -4.2f);
-    // South outer perimeter & dividers
     addFence(*this, -26.0f,  22.5f,  29.0f,  22.5f);
     addFence(*this, -26.0f,   4.4f, -26.0f,  22.5f);
     addFence(*this, -12.0f,   4.4f, -12.0f,  22.5f);
     addFence(*this,   8.5f,   4.4f,   8.5f,  22.5f);
     addFence(*this,  29.0f,   4.4f,  29.0f,  22.5f);
-    // South road-front with gate openings
     addFence(*this, -26.0f,   4.4f, -14.5f,   4.4f);
     addFence(*this, -11.8f,   4.4f,  -4.0f,   4.4f);
     addFence(*this,  -1.0f,   4.4f,   9.8f,   4.4f);
     addFence(*this,  12.6f,   4.4f,  29.0f,   4.4f);
 
-    // 7. VEHICLES (Bus 5982 XMO, Truck, White Sedan, Rusty Trailer, Tire!)
-    // Blue-white Soviet Bus facing West (-X) -> rear plate visible at spawn (+38, 0.2)!
+    // Blue-white Soviet Bus (fixed UV orientation so "5982 XMO" reads left-to-right!)
     {
         float bx = 34.5f, bz = 3.2f, bl = 6.2f, bw = 2.35f, bh = 2.75f;
         pushQuad(busRear, {bx+bl*0.5f, 0.4f, bz-bw*0.5f}, {bx+bl*0.5f, 0.4f, bz+bw*0.5f},
                           {bx+bl*0.5f, bh, bz+bw*0.5f},   {bx+bl*0.5f, bh, bz-bw*0.5f},
-                          {0,0},{1,0},{1,1},{0,1});
+                          {1,0},{0,0},{0,1},{1,1});
         pushQuad(busSide, {bx-bl*0.5f, 0.4f, bz+bw*0.5f}, {bx+bl*0.5f, 0.4f, bz+bw*0.5f},
                           {bx+bl*0.5f, bh, bz+bw*0.5f},   {bx-bl*0.5f, bh, bz+bw*0.5f},
                           {0,0},{1,0},{1,1},{0,1});
@@ -530,31 +489,30 @@ void World::build() {
         addBox(whiteCar, {bx-bl*0.5f, bh, bz-bw*0.5f}, {bx+bl*0.5f, bh+0.12f, bz+bw*0.5f}, 0.5f, {0.42f,0.62f,0.78f});
         addBoxCollider(*this, bx, bz, bl*0.5f, bw*0.5f, 0.0f, bh);
     }
-    // White sedan parked diagonally at (7.2, 2.6)
+    // White sedan
     {
         Vec3 c = {7.2f, 0.0f, 2.6f}; float yaw = 0.34f;
         addBox(whiteCar, {c.x-2.05f, 0.32f, c.z-0.88f}, {c.x+2.05f, 0.98f, c.z+0.88f}, 0.6f, {0.9f,0.9f,0.88f}, yaw, c);
         addBox(whiteCar, {c.x-0.95f, 0.98f, c.z-0.78f}, {c.x+0.78f, 1.52f, c.z+0.78f}, 0.6f, {0.72f,0.72f,0.70f}, yaw, c);
         addBoxCollider(*this, c.x, c.z, 1.9f, 1.1f, 0.0f, 1.6f);
     }
-    // Rusty GAZ-53 Truck at (33.5, 13.8)
+    // Rusty GAZ-53 Truck
     {
         Vec3 c = {33.5f, 0.0f, 13.8f}; float yaw = -0.66f;
         addBox(rustMetal, {c.x-2.8f, 0.5f, c.z-1.1f}, {c.x+0.6f, 2.0f, c.z+1.1f}, 0.6f, {0.82f,0.78f,0.72f}, yaw, c);
         addBox(whiteCar,  {c.x+0.6f, 0.5f, c.z-1.0f}, {c.x+2.6f, 2.35f, c.z+1.0f}, 0.6f, {0.72f,0.72f,0.70f}, yaw, c);
         addBoxCollider(*this, c.x, c.z, 2.4f, 1.8f, 0.0f, 2.4f);
     }
-    // Road tire at (15.5, 2.6) & Tank trailer behind S2 (input_file_6!)
     addCylinder(rustMetal, {15.5f, 0.0f, 2.6f}, 0.5f, 0.5f, 0.34f, 10, {0.16f,0.16f,0.16f});
     addCylinder(rustMetal, {4.5f, 0.65f, 15.8f}, 0.72f, 0.72f, 1.1f, 12, {0.88f,0.72f,0.62f});
 
-    // 8. Utility poles & power cables along north road edge
+    // Utility poles
     for (float px : {-28.0f, -6.0f, 15.5f, 34.0f}) {
         addBox(darkWood, {px-0.14f, 0.0f, -4.4f}, {px+0.14f, 8.2f, -4.12f}, 0.5f, {0.42f,0.34f,0.28f});
         addBox(darkWood, {px-0.9f, 7.6f, -4.32f}, {px+0.9f, 7.76f, -4.20f}, 0.5f, {0.42f,0.34f,0.28f});
     }
 
-    // 9. Trees matching input_file_0, 1, 5!
+    // Trees
     struct TreeDef { float x, z, h; bool leafy; };
     TreeDef trees[] = {
         {-18.5f, -18.5f, 11.5f, true},  {0.0f, -20.5f, 13.5f, false},  {17.0f, -10.5f, 12.0f, false},
@@ -568,7 +526,6 @@ void World::build() {
     };
     for (int i = 0; i < 22; ++i) addTree(*this, trees[i].x, trees[i].z, trees[i].h, trees[i].leafy, i * 1.7f);
 
-    // 10. NPCs placed at exact screenshot spots!
     npcs = {
         {"sidorovich", "Сидорович", "trader",  {-49.0f, -2.8f, -11.5f}, PI*0.5f, true, false, 1.0f, 0.0f},
         {"wolf",       "Волк",      "wolf",    {-0.6f,   0.0f, -10.5f}, -PI*0.5f, false, false, 1.0f, 0.5f},
@@ -582,13 +539,12 @@ void World::build() {
     allBatches = {&terrain, &brick, &plasterPink, &plasterCream, &woodGreen, &concrete,
                   &slateRoof, &fenceWood, &darkWood, &bark, &foliage, &busSide, &busRear,
                   &rustMetal, &whiteCar, &crateWood, &emissive};
-    for (auto* b : allBatches) b->upload();
+    for (auto* b : allBatches) b->upload(false);
 
     dynamicNPCBatch.texAlbedo = stalkerMat.texAlbedo;
     dynamicNPCBatch.texNormal = flatNrm;
     dynamicNPCBatch.hasNormal = false;
 
-    // Skybox unit cube
     float skyVerts[] = {
         -1,1,-1,-1,-1,-1,1,-1,-1,1,-1,-1,1,1,-1,-1,1,-1,
         -1,-1,1,-1,-1,-1,-1,1,-1,-1,1,-1,-1,1,1,-1,-1,1,
@@ -623,7 +579,6 @@ void World::updateDynamicNPCs(float time, float dt, const Vec3& playerPos) {
         bool sitting = (n.role == "campfire");
         addStalkerModel(dynamicNPCBatch, n.pos, n.yaw, isMask, sitting, n.isSidorovich, phase);
     }
-    // Glowing artifact Medusa near anomaly #0
     if (!artifactTaken) {
         float bob = 0.25f * std::sin(time * 2.5f);
         addBox(dynamicNPCBatch,
@@ -631,7 +586,7 @@ void World::updateDynamicNPCs(float time, float dt, const Vec3& playerPos) {
                {artifactPos.x+0.22f, artifactPos.y+bob+0.22f, artifactPos.z+0.22f},
                1.0f, {0.35f,0.95f,1.0f}, time * 1.4f, artifactPos, 2.0f);
     }
-    dynamicNPCBatch.upload();
+    dynamicNPCBatch.upload(true);
 }
 
 void World::destroy() {

@@ -21,7 +21,7 @@ struct MeshBatch {
     bool hasNormal = true;
     bool castsShadow = true;
     std::vector<WorldVertex> verts;
-    void upload();
+    void upload(bool dynamic = false);
     void destroy();
 };
 
@@ -32,7 +32,7 @@ struct AABB {
 struct NPCData {
     std::string id;
     std::string name;
-    std::string role; // trader, wolf, guard, campfire, patrol
+    std::string role;
     Vec3 pos;
     float yaw = 0.0f;
     bool isSidorovich = false;

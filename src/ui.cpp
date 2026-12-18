@@ -1,5 +1,6 @@
 #include "ui.h"
 #include <cmath>
+#include <cstdint>
 
 bool UIRenderer::init() {
     shader = loadShaderProgram("gamedata/shaders/r2_ui.vert", "gamedata/shaders/r2_ui.frag");
@@ -19,9 +20,10 @@ bool UIRenderer::init() {
 }
 
 void UIRenderer::shutdown() {
-    if (vbo) glDeleteBuffers(1, &vbo);
-    if (vao) glDeleteVertexArrays(1, &vao);
-    if (shader) glDeleteProgram(shader);
+    if (font.tex) { glDeleteTextures(1, &font.tex); font.tex = 0; }
+    if (vbo) { glDeleteBuffers(1, &vbo); vbo = 0; }
+    if (vao) { glDeleteVertexArrays(1, &vao); vao = 0; }
+    if (shader) { glDeleteProgram(shader); shader = 0; }
 }
 
 void UIRenderer::begin(int w, int h) {
