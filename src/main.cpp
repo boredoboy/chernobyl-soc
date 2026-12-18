@@ -28,7 +28,8 @@ static void setMouseLock(bool lock) {
     gMouseLocked = lock;
     ShowCursor(!lock);
     if (lock && gHwnd) {
-        RECT r; GetClientRect(gHwnd, &r);
+        RECT r;
+        GetClientRect(gHwnd, &r);
         POINT c = { (r.right - r.left) / 2, (r.bottom - r.top) / 2 };
         ClientToScreen(gHwnd, &c);
         SetCursorPos(c.x, c.y);
@@ -57,12 +58,14 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         int mx = (short)LOWORD(lp), my = (short)HIWORD(lp);
         gGame.onMousePos((float)mx, (float)my);
         if (gMouseLocked) {
-            RECT r; GetClientRect(h, &r);
+            RECT r;
+            GetClientRect(h, &r);
             int cx = (r.right - r.left) / 2, cy = (r.bottom - r.top) / 2;
             float dx = (float)(mx - cx), dy = (float)(my - cy);
             if (dx != 0 || dy != 0) {
                 gGame.onMouseMoveDelta(dx, dy);
-                POINT c = { cx, cy }; ClientToScreen(h, &c);
+                POINT c = { cx, cy };
+                ClientToScreen(h, &c);
                 SetCursorPos(c.x, c.y);
             }
         }
@@ -89,7 +92,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
     wc.style = CS_OWNDC;
     wc.lpfnWndProc = WndProc;
     wc.hInstance = hInst;
-    wc.hCursor = LoadCursorW(nullptr, (LPCWSTR)IDC_ARROW);
+    wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
     wc.lpszClassName = L"ChernobylSoC_Class";
     RegisterClassW(&wc);
 
@@ -105,10 +108,13 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
 
     HDC hdc = GetDC(gHwnd);
     PIXELFORMATDESCRIPTOR pfd = {};
-    pfd.nSize = sizeof(pfd); pfd.nVersion = 1;
+    pfd.nSize = sizeof(pfd);
+    pfd.nVersion = 1;
     pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
     pfd.iPixelType = PFD_TYPE_RGBA;
-    pfd.cColorBits = 32; pfd.cDepthBits = 24; pfd.cStencilBits = 8;
+    pfd.cColorBits = 32;
+    pfd.cDepthBits = 24;
+    pfd.cStencilBits = 8;
     int pf = ChoosePixelFormat(hdc, &pfd);
     SetPixelFormat(hdc, pf, &pfd);
 
