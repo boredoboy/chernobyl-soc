@@ -44,7 +44,8 @@ struct NPCData {
 struct World {
     MeshBatch terrain, brick, plasterPink, plasterCream, woodGreen, concrete,
               slateRoof, fenceWood, darkWood, bark, foliage, busSide, busRear,
-              rustMetal, whiteCar, crateWood, stalkerMat, sidorovichMat, emissive;
+              rustMetal, whiteCar, crateWood, barrelWood, steelDoor, stalkerMat,
+              sidorovichMat, emissive;
     std::vector<AABB> colliders;
     std::vector<NPCData> npcs;
     Vec3 campfirePos = {-5.2f, 0.0f, -7.6f};
@@ -56,10 +57,13 @@ struct World {
 
     std::vector<MeshBatch*> allBatches;
     MeshBatch dynamicNPCBatch;
+    MeshBatch sidorovichBatch;
+    MeshBatch particlesBatch;
+    MeshBatch weaponPMBatch, weaponAKBatch, weaponBoltBatch;
     GLuint skyVao = 0, skyVbo = 0;
 
     float getTerrainHeight(float x, float z) const;
     void build();
-    void updateDynamicNPCs(float time, float dt, const Vec3& playerPos);
+    void updateDynamic(float time, float dt, const Vec3& playerPos);
     void destroy();
 };

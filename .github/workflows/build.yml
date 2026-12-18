@@ -1,4 +1,4 @@
-name: Build Chernobyl SoC (Single EXE, No SSE 4.2)
+name: Build Chernobyl SoC (Single EXE, SSE 4.2)
 
 on:
   push:
@@ -44,14 +44,14 @@ jobs:
           update: false
           install: mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils
 
-      - name: Generate & pack all game assets into embedded resource
+      - name: Generate high-res textures, audio & embedded resource pack
         run: |
           rm -rf build_gamedata build_assets
           mkdir -p build_gamedata build_assets
           python tools/generate_gamedata.py build_gamedata build_assets
           ls -lh build_assets/
 
-      - name: Compile single standalone Chernobyl_SoC.exe (NO SSE 4.2)
+      - name: Compile single Chernobyl_SoC.exe (with SSE 4.2 / x86-64-v2)
         run: |
           export PATH="/c/msys64/mingw64/bin:$PATH"
           g++ --version
@@ -59,9 +59,7 @@ jobs:
           windres -I build_assets build_assets/resources.rc -O coff -o build_assets/resources.o
           g++ -std=c++17 -O2 \
             -finput-charset=UTF-8 -fexec-charset=UTF-8 \
-            -march=x86-64 -mtune=generic \
-            -mno-sse3 -mno-ssse3 -mno-sse4.1 -mno-sse4.2 \
-            -mno-avx -mno-avx2 -mno-popcnt -mno-fma \
+            -march=x86-64-v2 -mtune=generic -msse4.2 -mpopcnt \
             -Wall -Wno-unused-function -Wno-missing-field-initializers \
             src/gl_loader.cpp src/assets.cpp src/world.cpp src/ui.cpp src/game.cpp src/main.cpp \
             build_assets/resources.o \
@@ -70,18 +68,12 @@ jobs:
             -lopengl32 -lgdi32 -luser32 -lwinmm -lshell32
           ls -lh Chernobyl_SoC.exe
 
-      - name: Verify NO SSE 4.2 opcodes in compiled executable
+      - name: Report SSE 4.2 instruction usage
         run: |
           export PATH="/c/msys64/mingw64/bin:$PATH"
-          echo "Checking Chernobyl_SoC.exe for SSE4.2 instructions..."
-          objdump -d Chernobyl_SoC.exe | grep -E '\b(crc32|pcmpestrm|pcmpestri|pcmpistrm|pcmpistri|pcmpgtq|popcnt)\b' > bad_ops.txt || true
-          if [ -s bad_ops.txt ]; then
-            echo "ERROR: Found SSE4.2 instruction(s)!"
-            head -n 20 bad_ops.txt
-            exit 1
-          fi
-          rm -f bad_ops.txt
-          echo "OK: Zero SSE4.2 opcodes found!"
+          CNT=$(objdump -d Chernobyl_SoC.exe | grep -Ec '\b(crc32|pcmpestrm|pcmpestri|pcmpistrm|pcmpistri|pcmpgtq|popcnt|roundps|roundss|pblendw|pminsd|pmaxsd)\b' || true)
+          echo "EXE size: $(du -h Chernobyl_SoC.exe | cut -f1)"
+          echo "Target ISA: x86-64-v2 (SSE4.2 + POPCNT enabled), detected ops count: $CNT"
 
       - name: Upload single standalone EXE
         uses: actions/upload-artifact@v4

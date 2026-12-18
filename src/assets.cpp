@@ -14,6 +14,11 @@ struct EmbeddedEntry {
 
 static std::map<std::string, EmbeddedEntry> gEmbedded;
 
+void logDiag(const std::string& line) {
+    std::ofstream f(gBasePath + "/xray_error.log", std::ios::app);
+    if (f) f << line << "\n";
+}
+
 static std::string normalizeRel(const std::string& s) {
     std::string r = s;
     for (char& c : r) if (c == '\\') c = '/';
@@ -24,7 +29,7 @@ static std::string normalizeRel(const std::string& s) {
 void initEmbeddedAssets() {
     gEmbedded.clear();
     HRSRC hr = FindResourceA(nullptr, MAKEINTRESOURCEA(101), RT_RCDATA);
-    if (!hr) return;
+    if (!hr) { logDiag("WARN: Embedded RCDATA 101 not found"); return; }
     HGLOBAL hg = LoadResource(nullptr, hr);
     if (!hg) return;
     const uint8_t* base = (const uint8_t*)LockResource(hg);
@@ -34,7 +39,7 @@ void initEmbeddedAssets() {
     uint32_t magic = 0, count = 0;
     std::memcpy(&magic, base, 4);
     std::memcpy(&count, base + 4, 4);
-    if (magic != 0x504B4147u) return;
+    if (magic != 0x504B4147u) { logDiag("WARN: Embedded pak bad magic"); return; }
 
     size_t pos = 8;
     for (uint32_t i = 0; i < count; ++i) {
@@ -63,7 +68,6 @@ std::string resolvePath(const std::string& rel) {
 }
 
 bool loadAssetBytes(const std::string& rel, std::vector<uint8_t>& out) {
-    // Allow optional disk override if a user places a modded file next to the EXE
     std::string path = resolvePath(rel);
     if (GetFileAttributesA(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
         std::ifstream f(path, std::ios::binary | std::ios::ate);
@@ -76,7 +80,6 @@ bool loadAssetBytes(const std::string& rel, std::vector<uint8_t>& out) {
             }
         }
     }
-    // Load directly from embedded EXE resource!
     auto it = gEmbedded.find(normalizeRel(rel));
     if (it != gEmbedded.end() && it->second.ptr && it->second.size > 0) {
         out.assign(it->second.ptr, it->second.ptr + it->second.size);
@@ -87,8 +90,10 @@ bool loadAssetBytes(const std::string& rel, std::vector<uint8_t>& out) {
 
 GLuint createSolidTexture(uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
     uint8_t px[4] = {r, g, b, a};
-    GLuint id = 0; glGenTextures(1, &id);
+    GLuint id = 0;
+    glGenTextures(1, &id);
     glBindTexture(GL_TEXTURE_2D, id);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -123,8 +128,10 @@ GLuint loadTextureTGA(const std::string& rel, bool clampEdge) {
             rgba[di + 3] = (ch == 4) ? raw[si + 3] : 255;
         }
     }
-    GLuint id = 0; glGenTextures(1, &id);
+    GLuint id = 0;
+    glGenTextures(1, &id);
     glBindTexture(GL_TEXTURE_2D, id);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
     glGenerateMipmap(GL_TEXTURE_2D);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
@@ -140,16 +147,17 @@ static std::string readAllText(const std::string& rel) {
     return std::string((const char*)buf.data(), buf.size());
 }
 
-static GLuint compileShader(GLenum type, const std::string& src) {
+static GLuint compileShader(GLenum type, const std::string& src, const std::string& name) {
     GLuint s = glCreateShader(type);
     const char* c = src.c_str();
     glShaderSource(s, 1, &c, nullptr);
     glCompileShader(s);
-    GLint ok = 0; glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+    GLint ok = 0;
+    glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
     if (!ok) {
         char log[1024] = {};
         glGetShaderInfoLog(s, 1024, nullptr, log);
-        OutputDebugStringA(log);
+        logDiag("Shader compile error (" + name + "): " + log);
     }
     return s;
 }
@@ -157,13 +165,25 @@ static GLuint compileShader(GLenum type, const std::string& src) {
 GLuint loadShaderProgram(const std::string& vertRel, const std::string& fragRel) {
     std::string vs = readAllText(vertRel);
     std::string fs = readAllText(fragRel);
-    if (vs.empty() || fs.empty()) return 0;
-    GLuint v = compileShader(GL_VERTEX_SHADER, vs);
-    GLuint f = compileShader(GL_FRAGMENT_SHADER, fs);
+    if (vs.empty() || fs.empty()) {
+        logDiag("Missing shader: " + vertRel + " / " + fragRel);
+        return 0;
+    }
+    GLuint v = compileShader(GL_VERTEX_SHADER, vs, vertRel);
+    GLuint f = compileShader(GL_FRAGMENT_SHADER, fs, fragRel);
     GLuint p = glCreateProgram();
-    glAttachShader(p, v); glAttachShader(p, f);
+    glAttachShader(p, v);
+    glAttachShader(p, f);
     glLinkProgram(p);
-    glDeleteShader(v); glDeleteShader(f);
+    GLint ok = 0;
+    glGetProgramiv(p, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        char log[1024] = {};
+        glGetProgramInfoLog(p, 1024, nullptr, log);
+        logDiag("Shader link error (" + vertRel + "): " + log);
+    }
+    glDeleteShader(v);
+    glDeleteShader(f);
     return p;
 }
 
@@ -225,6 +245,7 @@ bool FontAtlas::build(int pixelSize) {
 
     glGenTextures(1, &tex);
     glBindTexture(GL_TEXTURE_2D, tex);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RED, texW, texH, 0, GL_RED, GL_UNSIGNED_BYTE, alpha.data());
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -330,8 +351,8 @@ void AudioMixer::playOneShot(const std::string& name, float gain) {
     active.push_back({&it->second, 0, gain, false});
 }
 
-void AudioMixer::setLoopGains(float w, float b, float fi) {
-    windG = w; bunkerG = b; fireG = fi;
+void AudioMixer::setLoopGains(float w, float b, float fi, float gu) {
+    windG = w; bunkerG = b; fireG = fi; guitarG = gu;
 }
 
 void AudioMixer::fillBuffer(int idx) {
@@ -348,6 +369,7 @@ void AudioMixer::fillBuffer(int idx) {
         acc += sampleLoop("wind", windPos, windG);
         acc += sampleLoop("bunker", bunkerPos, bunkerG);
         acc += sampleLoop("fire", firePos, fireG);
+        acc += sampleLoop("guitar", guitarPos, guitarG);
         for (auto& v : active) {
             if (v.pos < v.clip->samples.size()) {
                 acc += (v.clip->samples[v.pos++] / 32768.0f) * v.gain;

@@ -28,31 +28,30 @@ public:
     World world;
     UIRenderer ui;
 
-    // Shaders & FBOs
     GLuint shShadow = 0, shWorld = 0, shSky = 0, shPost = 0;
     GLuint shadowFBO = 0, shadowTex = 0;
     GLuint sceneFBO = 0, sceneColor = 0, sceneDepth = 0;
     GLuint quadVao = 0, quadVbo = 0;
     int fbW = 0, fbH = 0;
+    bool usePostFBO = true;
 
-    // Options
     bool optShadows = true;
     bool optNormalMap = true;
     bool optPost = true;
+    bool showFPS = false;
+    float fpsSmooth = 60.0f;
     float mouseSens = 0.0022f;
 
-    // Player state
     Vec3 playerPos = {38.0f, 0.0f, 0.2f};
-    Vec3 playerVel = {0,0,0};
-    float yaw = -1.57f, pitch = -0.05f;
+    Vec3 playerVel = {0, 0, 0};
+    float yaw = -1.57f, pitch = -0.04f;
     bool onGround = true, flashlightOn = false;
-    int weapon = 2; // 1=bolt, 2=PM, 3=AKS-74U
+    int weapon = 2;
     float hp = 100, stamina = 100, rad = 0, money = 2500;
     int ammoPM = 32, ammoAK = 90;
     float fireCooldown = 0, damageFlash = 0, stepTimer = 0, geigerTimer = 0, boltCooldown = 0;
     float recoil = 0;
 
-    // Quests & Dialog
     bool metWolf = false;
     bool questMedusaDone = false;
     std::string activeNPC;
@@ -61,7 +60,6 @@ public:
     std::vector<ItemSlot> inv;
     std::vector<ItemSlot> traderInv;
 
-    // Timing & input
     float timeSec = 0;
     int winW = 1280, winH = 720;
     bool keys[256] = {};
@@ -92,6 +90,7 @@ private:
     void shoot();
     void renderShadowPass();
     void renderWorldPass(const Vec3& camPos, const Vec3& camTarget, float fovRad);
+    void renderWeaponViewmodel();
     void renderPostPass();
     void renderUI();
     void renderMinimap(float x, float y, float sz);

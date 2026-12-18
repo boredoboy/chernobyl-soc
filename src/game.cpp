@@ -16,6 +16,11 @@ bool Game::init(int w, int h) {
     shSky    = loadShaderProgram("gamedata/shaders/r2_sky.vert",    "gamedata/shaders/r2_sky.frag");
     shPost   = loadShaderProgram("gamedata/shaders/r2_post.vert",   "gamedata/shaders/r2_post.frag");
 
+    if (!shWorld || !shSky || !shPost) {
+        logDiag("ERROR: Failed to compile core shaders");
+        return false;
+    }
+
     glGenFramebuffers(1, &shadowFBO);
     glGenTextures(1, &shadowTex);
     glBindTexture(GL_TEXTURE_2D, shadowTex);
@@ -30,6 +35,10 @@ bool Game::init(int w, int h) {
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, shadowTex, 0);
     glDrawBuffer(GL_NONE);
     glReadBuffer(GL_NONE);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        logDiag("WARN: Shadow FBO incomplete, disabling shadows");
+        optShadows = false;
+    }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
     float qv[] = { -1,-1, 1,-1, 1,1, -1,-1, 1,1, -1,1 };
@@ -47,6 +56,7 @@ bool Game::init(int w, int h) {
     ui.init();
 
     gAudio.loadClip("wind",   "gamedata/sounds/ambient/zone_ambient.wav");
+    gAudio.loadClip("guitar", "gamedata/sounds/ambient/guitar_campfire.wav");
     gAudio.loadClip("bunker", "gamedata/sounds/ambient/bunker_hum.wav");
     gAudio.loadClip("fire",   "gamedata/sounds/ambient/campfire_loop.wav");
     gAudio.loadClip("step1",  "gamedata/sounds/actor/step_dirt_1.wav");
@@ -65,6 +75,7 @@ bool Game::init(int w, int h) {
 }
 
 void Game::createSceneFBO(int w, int h) {
+    if (!glGenFramebuffers) return;
     if (w < 64) w = 64;
     if (h < 64) h = 64;
     if (sceneFBO) {
@@ -75,24 +86,47 @@ void Game::createSceneFBO(int w, int h) {
     }
     fbW = w;
     fbH = h;
-    glGenFramebuffers(1, &sceneFBO);
-    glBindFramebuffer(GL_FRAMEBUFFER, sceneFBO);
-    glGenTextures(1, &sceneColor);
-    glBindTexture(GL_TEXTURE_2D, sceneColor);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, w, h, 0, GL_RGBA, GL_HALF_FLOAT, nullptr);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, sceneColor, 0);
-    glGenRenderbuffers(1, &sceneDepth);
-    glBindRenderbuffer(GL_RENDERBUFFER, sceneDepth);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, sceneDepth);
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    usePostFBO = false;
+
+    auto tryFormat = [&](GLint internalFmt, GLenum dataType) -> bool {
+        glGenFramebuffers(1, &sceneFBO);
+        glBindFramebuffer(GL_FRAMEBUFFER, sceneFBO);
+        glGenTextures(1, &sceneColor);
+        glBindTexture(GL_TEXTURE_2D, sceneColor);
+        glTexImage2D(GL_TEXTURE_2D, 0, internalFmt, w, h, 0, GL_RGBA, dataType, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, sceneColor, 0);
+        glGenRenderbuffers(1, &sceneDepth);
+        glBindRenderbuffer(GL_RENDERBUFFER, sceneDepth);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, sceneDepth);
+        bool ok = (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        if (!ok) {
+            glDeleteFramebuffers(1, &sceneFBO);
+            glDeleteTextures(1, &sceneColor);
+            glDeleteRenderbuffers(1, &sceneDepth);
+            sceneFBO = sceneColor = sceneDepth = 0;
+        }
+        return ok;
+    };
+
+    if (tryFormat(GL_RGBA16F, GL_HALF_FLOAT)) {
+        usePostFBO = true;
+    } else if (tryFormat(GL_RGBA, GL_UNSIGNED_BYTE)) {
+        usePostFBO = true;
+        logDiag("INFO: Falling back to RGBA8 scene FBO");
+    } else {
+        usePostFBO = false;
+        logDiag("WARN: Rendering directly to backbuffer (no post FBO)");
+    }
 }
 
 void Game::resize(int w, int h) {
+    if (w < 64 || h < 64) return;
     winW = w;
     winH = h;
     createSceneFBO(w, h);
@@ -117,10 +151,7 @@ void Game::shutdown() {
 
 void Game::addInvItem(std::vector<ItemSlot>& list, const std::string& id, const std::string& nm, int q, int p) {
     for (auto& it : list) {
-        if (it.id == id) {
-            it.qty += q;
-            return;
-        }
+        if (it.id == id) { it.qty += q; return; }
     }
     list.push_back({id, nm, q, p});
 }
@@ -130,18 +161,10 @@ void Game::resetNewGame() {
     playerVel = {0, 0, 0};
     yaw = -1.57f;
     pitch = -0.04f;
-    hp = 100;
-    stamina = 100;
-    rad = 0;
-    money = 2500;
-    ammoPM = 32;
-    ammoAK = 90;
-    weapon = 2;
-    flashlightOn = false;
-    metWolf = false;
-    questMedusaDone = false;
-    world.artifactTaken = false;
-    world.stashTaken = false;
+    hp = 100; stamina = 100; rad = 0; money = 2500;
+    ammoPM = 32; ammoAK = 90; weapon = 2; flashlightOn = false;
+    metWolf = false; questMedusaDone = false;
+    world.artifactTaken = false; world.stashTaken = false;
     inv.clear();
     addInvItem(inv, "medkit",   "Аптечка", 2, 300);
     addInvItem(inv, "bandage",  "Бинт", 3, 100);
@@ -164,10 +187,7 @@ void Game::showToast(const std::string& s, float sec) {
 
 void Game::saveGame() {
     std::ofstream f(gBasePath + "/quicksave.sav");
-    if (!f) {
-        showToast("Ошибка сохранения!");
-        return;
-    }
+    if (!f) { showToast("Ошибка сохранения!"); return; }
     f << playerPos.x << " " << playerPos.y << " " << playerPos.z << " "
       << yaw << " " << pitch << " " << hp << " " << money << " "
       << ammoPM << " " << ammoAK << " " << metWolf << " "
@@ -178,17 +198,11 @@ void Game::saveGame() {
 
 void Game::loadGame() {
     std::ifstream f(gBasePath + "/quicksave.sav");
-    if (!f) {
-        showToast("Сохранение не найдено!");
-        return;
-    }
+    if (!f) { showToast("Сохранение не найдено!"); return; }
     int mw = 0, at = 0, st = 0, qd = 0;
     f >> playerPos.x >> playerPos.y >> playerPos.z >> yaw >> pitch
       >> hp >> money >> ammoPM >> ammoAK >> mw >> at >> st >> qd;
-    metWolf = mw != 0;
-    world.artifactTaken = at != 0;
-    world.stashTaken = st != 0;
-    questMedusaDone = qd != 0;
+    metWolf = mw != 0; world.artifactTaken = at != 0; world.stashTaken = st != 0; questMedusaDone = qd != 0;
     state = GameState::PLAYING;
     gAudio.playOneShot("pda", 0.5f);
     showToast("Сохранение загружено.");
@@ -196,46 +210,29 @@ void Game::loadGame() {
 
 void Game::onKeyDown(int vk) {
     if (vk >= 0 && vk < 256) keys[vk] = true;
+    if (vk == VK_F1) { showFPS = !showFPS; return; }
     if (vk == VK_ESCAPE) {
         gAudio.playOneShot("click", 0.5f);
-        if (state == GameState::PLAYING) {
-            state = GameState::PAUSED;
-        } else if (state == GameState::PAUSED || state == GameState::INVENTORY ||
-                   state == GameState::PDA || state == GameState::DIALOG || state == GameState::TRADE) {
+        if (state == GameState::PLAYING) state = GameState::PAUSED;
+        else if (state == GameState::PAUSED || state == GameState::INVENTORY ||
+                 state == GameState::PDA || state == GameState::DIALOG || state == GameState::TRADE)
             state = GameState::PLAYING;
-        } else if (state == GameState::OPTIONS) {
+        else if (state == GameState::OPTIONS)
             state = menuWasPlaying ? GameState::PAUSED : GameState::MAIN_MENU;
-        }
         return;
     }
     if (state == GameState::PLAYING) {
-        if (vk == 'L') {
-            flashlightOn = !flashlightOn;
-            gAudio.playOneShot("click", 0.55f);
-        } else if (vk == '1') {
-            weapon = 1;
-        } else if (vk == '2') {
-            weapon = 2;
-        } else if (vk == '3') {
-            weapon = 3;
-        } else if (vk == 'F' || vk == 'E') {
-            interact();
-        } else if (vk == 'I') {
-            state = GameState::INVENTORY;
-            gAudio.playOneShot("pda", 0.45f);
-        } else if (vk == VK_TAB || vk == 'P') {
-            state = GameState::PDA;
-            gAudio.playOneShot("pda", 0.5f);
-        } else if (vk == VK_F5) {
-            saveGame();
-        } else if (vk == VK_F9) {
-            loadGame();
-        }
-    } else if (state == GameState::INVENTORY && vk == 'I') {
-        state = GameState::PLAYING;
-    } else if (state == GameState::PDA && (vk == VK_TAB || vk == 'P')) {
-        state = GameState::PLAYING;
-    }
+        if (vk == 'L') { flashlightOn = !flashlightOn; gAudio.playOneShot("click", 0.55f); }
+        else if (vk == '1') weapon = 1;
+        else if (vk == '2') weapon = 2;
+        else if (vk == '3') weapon = 3;
+        else if (vk == 'F' || vk == 'E') interact();
+        else if (vk == 'I') { state = GameState::INVENTORY; gAudio.playOneShot("pda", 0.45f); }
+        else if (vk == VK_TAB || vk == 'P') { state = GameState::PDA; gAudio.playOneShot("pda", 0.5f); }
+        else if (vk == VK_F5) saveGame();
+        else if (vk == VK_F9) loadGame();
+    } else if (state == GameState::INVENTORY && vk == 'I') state = GameState::PLAYING;
+    else if (state == GameState::PDA && (vk == VK_TAB || vk == 'P')) state = GameState::PLAYING;
 }
 
 void Game::onKeyUp(int vk) {
@@ -250,10 +247,7 @@ void Game::onMouseMoveDelta(float dx, float dy) {
     if (pitch < -1.38f) pitch = -1.38f;
 }
 
-void Game::onMousePos(float x, float y) {
-    mouseX = x;
-    mouseY = y;
-}
+void Game::onMousePos(float x, float y) { mouseX = x; mouseY = y; }
 
 void Game::interact() {
     if (!world.artifactTaken && len3(playerPos - world.artifactPos) < 2.8f) {
@@ -266,8 +260,7 @@ void Game::interact() {
     if (!world.stashTaken && len3(playerPos - world.stashPos) < 2.8f) {
         world.stashTaken = true;
         addInvItem(inv, "medkit", "Аптечка", 1, 300);
-        ammoAK += 30;
-        money += 500;
+        ammoAK += 30; money += 500;
         gAudio.playOneShot("pda", 0.6f);
         showToast("Найден тайник новичков! +500 RU, аптечка и 30 патр. 5.45");
         return;
@@ -286,35 +279,25 @@ void Game::interact() {
 void Game::shoot() {
     if (fireCooldown > 0) return;
     if (weapon == 1) {
-        fireCooldown = 0.6f;
-        boltCooldown = 0.8f;
+        fireCooldown = 0.6f; boltCooldown = 0.8f;
         gAudio.playOneShot("click", 0.5f);
         showToast("Брошен болт — аномалии разряжаются.");
         return;
     }
     if (weapon == 2) {
-        if (ammoPM <= 0) {
-            showToast("Нет патронов 9x18!");
-            return;
-        }
-        ammoPM--;
-        fireCooldown = 0.25f;
-        recoil = 0.032f;
+        if (ammoPM <= 0) { showToast("Нет патронов 9x18!"); return; }
+        ammoPM--; fireCooldown = 0.25f; recoil = 0.032f;
         gAudio.playOneShot("pm", 0.85f);
     } else {
-        if (ammoAK <= 0) {
-            showToast("Нет патронов 5.45x39!");
-            return;
-        }
-        ammoAK--;
-        fireCooldown = 0.11f;
-        recoil = 0.022f;
+        if (ammoAK <= 0) { showToast("Нет патронов 5.45x39!"); return; }
+        ammoAK--; fireCooldown = 0.11f; recoil = 0.022f;
         gAudio.playOneShot("ak", 0.78f);
     }
 }
 
 void Game::update(float dt) {
-    if (dt > 0.05f) dt = 0.05f;
+    if (dt < 0.0f || dt > 0.05f) dt = 0.016f;
+    if (dt > 0.0001f) fpsSmooth = fpsSmooth * 0.92f + (1.0f / dt) * 0.08f;
     timeSec += dt;
     if (toastTimer > 0) toastTimer -= dt;
     if (fireCooldown > 0) fireCooldown -= dt;
@@ -322,14 +305,15 @@ void Game::update(float dt) {
     if (recoil > 0) recoil = std::max(0.0f, recoil - dt * 0.2f);
     if (boltCooldown > 0) boltCooldown -= dt;
 
-    world.updateDynamicNPCs(timeSec, dt, playerPos);
+    world.updateDynamic(timeSec, dt, playerPos);
 
     float dFire = len3(playerPos - world.campfirePos);
     bool inBunker = (playerPos.x < -44.5f && playerPos.y < -0.5f);
-    float windG = (state == GameState::MAIN_MENU) ? 0.35f : (inBunker ? 0.04f : 0.32f);
-    float bunkG = inBunker ? 0.42f : 0.0f;
-    float fireG = std::max(0.0f, 1.0f - dFire / 16.0f) * 0.45f;
-    gAudio.setLoopGains(windG, bunkG, fireG);
+    float windG   = (state == GameState::MAIN_MENU) ? 0.28f : (inBunker ? 0.04f : 0.28f);
+    float bunkG   = inBunker ? 0.42f : 0.0f;
+    float fireG   = std::max(0.0f, 1.0f - dFire / 16.0f) * 0.45f;
+    float guitarG = (state == GameState::MAIN_MENU) ? 0.26f : (inBunker ? 0.0f : (0.10f + 0.34f * std::max(0.0f, 1.0f - dFire / 22.0f)));
+    gAudio.setLoopGains(windG, bunkG, fireG, guitarG);
     gAudio.update();
 
     if (state == GameState::PLAYING) {
@@ -371,23 +355,14 @@ void Game::update(float dt) {
         if (!hits(nx, playerPos.z)) playerPos.x = nx;
         if (!hits(playerPos.x, nz)) playerPos.z = nz;
 
-        if (keys[VK_SPACE] && onGround) {
-            playerVel.y = 5.4f;
-            onGround = false;
-        }
+        if (keys[VK_SPACE] && onGround) { playerVel.y = 5.4f; onGround = false; }
         playerVel.y -= 14.5f * dt;
         playerPos.y += playerVel.y * dt;
         float gy = world.getTerrainHeight(playerPos.x, playerPos.z);
-        if (playerPos.y <= gy) {
-            playerPos.y = gy;
-            playerVel.y = 0;
-            onGround = true;
-        }
+        if (playerPos.y <= gy) { playerPos.y = gy; playerVel.y = 0; onGround = true; }
 
         float minAn = 999.0f;
-        for (int i = 0; i < 2; ++i) {
-            minAn = std::min(minAn, len3(playerPos - world.anomalyPos[i]));
-        }
+        for (int i = 0; i < 2; ++i) minAn = std::min(minAn, len3(playerPos - world.anomalyPos[i]));
         if (minAn < 8.5f) {
             rad = std::min(1.0f, rad + dt * 0.25f);
             geigerTimer -= dt;
@@ -396,23 +371,19 @@ void Game::update(float dt) {
                 gAudio.playOneShot("geiger", 0.45f);
             }
             if (minAn < 2.6f && boltCooldown <= 0.0f) {
-                hp -= 28.0f * dt;
-                damageFlash = 0.8f;
+                hp -= 28.0f * dt; damageFlash = 0.8f;
                 if (std::fmod(timeSec, 0.55f) < dt) gAudio.playOneShot("zap", 0.55f);
             }
         } else {
             rad = std::max(0.0f, rad - dt * 0.14f);
         }
-        if (hp <= 0) {
-            hp = 0;
-            state = GameState::DEAD;
-        }
+        if (hp <= 0) { hp = 0; state = GameState::DEAD; }
         if (mouseClicked) shoot();
     }
 }
 
 void Game::renderShadowPass() {
-    if (!optShadows) return;
+    if (!optShadows || !shShadow) return;
     Vec3 sunDir = norm3({-0.78f, 0.34f, -0.52f});
     Mat4 lv = Mat4::lookAt(sunDir * 68.0f, {0.0f, 0.0f, 0.0f}, {0, 1, 0});
     Mat4 lp = Mat4::ortho(-52.0f, 52.0f, -52.0f, 52.0f, 10.0f, 140.0f);
@@ -435,11 +406,12 @@ void Game::renderShadowPass() {
     };
     for (auto* b : world.allBatches) drawShadow(*b);
     drawShadow(world.dynamicNPCBatch);
+    drawShadow(world.sidorovichBatch);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
 void Game::renderWorldPass(const Vec3& camPos, const Vec3& camTarget, float fovRad) {
-    glBindFramebuffer(GL_FRAMEBUFFER, sceneFBO);
+    glBindFramebuffer(GL_FRAMEBUFFER, usePostFBO ? sceneFBO : 0);
     glViewport(0, 0, fbW, fbH);
     glEnable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
@@ -447,7 +419,7 @@ void Game::renderWorldPass(const Vec3& camPos, const Vec3& camTarget, float fovR
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
     Mat4 view = Mat4::lookAt(camPos, camTarget, {0, 1, 0});
-    Mat4 proj = Mat4::perspective(fovRad, (float)fbW / (float)fbH, 0.12f, 220.0f);
+    Mat4 proj = Mat4::perspective(fovRad, (float)fbW / (float)std::max(1, fbH), 0.12f, 220.0f);
     Mat4 vp = Mat4::mul(proj, view);
     Vec3 sunDir = norm3({-0.78f, 0.34f, -0.52f});
     Mat4 lv = Mat4::lookAt(sunDir * 68.0f, {0.0f, 0.0f, 0.0f}, {0, 1, 0});
@@ -478,7 +450,7 @@ void Game::renderWorldPass(const Vec3& camPos, const Vec3& camTarget, float fovR
     glUniform3f(glGetUniformLocation(shWorld, "uSkyColor"), 0.34f, 0.36f, 0.44f);
     glUniform3f(glGetUniformLocation(shWorld, "uGroundColor"), 0.16f, 0.13f, 0.10f);
     glUniform3f(glGetUniformLocation(shWorld, "uFogColor"), 0.27f, 0.23f, 0.24f);
-    glUniform1f(glGetUniformLocation(shWorld, "uFogDensity"), 0.0115f);
+    glUniform1f(glGetUniformLocation(shWorld, "uFogDensity"), 0.0112f);
     glUniform1i(glGetUniformLocation(shWorld, "uEnableShadows"), optShadows ? 1 : 0);
     glUniform1i(glGetUniformLocation(shWorld, "uFlashlightOn"), (flashlightOn && state != GameState::MAIN_MENU) ? 1 : 0);
     glUniform1f(glGetUniformLocation(shWorld, "uTime"), timeSec);
@@ -501,24 +473,53 @@ void Game::renderWorldPass(const Vec3& camPos, const Vec3& camTarget, float fovR
         glBindTexture(GL_TEXTURE_2D, b.texAlbedo);
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, b.texNormal);
-        if (b.texAlbedo2) {
-            glActiveTexture(GL_TEXTURE2);
-            glBindTexture(GL_TEXTURE_2D, b.texAlbedo2);
-        }
-        if (b.texNormal2) {
-            glActiveTexture(GL_TEXTURE4);
-            glBindTexture(GL_TEXTURE_2D, b.texNormal2);
-        }
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D, b.texAlbedo2 ? b.texAlbedo2 : b.texAlbedo);
+        glActiveTexture(GL_TEXTURE4);
+        glBindTexture(GL_TEXTURE_2D, b.texNormal2 ? b.texNormal2 : b.texNormal);
         glUniform1f(glGetUniformLocation(shWorld, "uUseNormalMap"), (optNormalMap && b.hasNormal) ? 1.0f : 0.0f);
         glBindVertexArray(b.vao);
         glDrawArrays(GL_TRIANGLES, 0, b.vertCount);
     };
     for (auto* b : world.allBatches) drawBatch(*b);
     drawBatch(world.dynamicNPCBatch);
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    drawBatch(world.sidorovichBatch);
+    drawBatch(world.particlesBatch);
+}
+
+void Game::renderWeaponViewmodel() {
+    if (state != GameState::PLAYING) return;
+    glClear(GL_DEPTH_BUFFER_BIT);
+    glUseProgram(shWorld);
+
+    Mat4 view = Mat4::lookAt({0,0,0}, {0,0,1}, {0,1,0});
+    Mat4 proj = Mat4::perspective(1.05f, (float)fbW / (float)std::max(1, fbH), 0.05f, 10.0f);
+    Mat4 vp = Mat4::mul(proj, view);
+    float swayX = std::sin(timeSec * 2.2f) * 0.008f;
+    float swayY = std::cos(timeSec * 4.4f) * 0.006f;
+    Mat4 mdl = Mat4::translate(swayX, swayY, -recoil * 1.4f);
+
+    glUniformMatrix4fv(glGetUniformLocation(shWorld, "uVP"), 1, GL_FALSE, vp.m);
+    glUniformMatrix4fv(glGetUniformLocation(shWorld, "uModel"), 1, GL_FALSE, mdl.m);
+    glUniform3f(glGetUniformLocation(shWorld, "uCamPos"), 0, 0, 0);
+    glUniform3f(glGetUniformLocation(shWorld, "uSunDir"), -0.6f, 0.7f, -0.4f);
+    glUniform1f(glGetUniformLocation(shWorld, "uFogDensity"), 0.0f);
+    glUniform1i(glGetUniformLocation(shWorld, "uEnableShadows"), 0);
+    glUniform1f(glGetUniformLocation(shWorld, "uUseNormalMap"), 0.0f);
+
+    MeshBatch* wb = (weapon == 1) ? &world.weaponBoltBatch : (weapon == 2 ? &world.weaponPMBatch : &world.weaponAKBatch);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, wb->texAlbedo);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, wb->texNormal);
+    glBindVertexArray(wb->vao);
+    glDrawArrays(GL_TRIANGLES, 0, wb->vertCount);
+    glBindVertexArray(0);
 }
 
 void Game::renderPostPass() {
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    if (!usePostFBO) return;
     glViewport(0, 0, winW, winH);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
@@ -545,12 +546,8 @@ void Game::renderMinimap(float mx, float my, float sz) {
     ui.rect(r0.x, r0.y, r1.x - r0.x, r1.y - r0.y, 0.30f, 0.24f, 0.18f, 0.7f);
     struct Box2 { float x, z, w, d; };
     Box2 hs[] = {
-        {-18.3f, -11.8f, 9.6f, 7.6f},
-        {  6.6f, -11.4f, 10.6f, 7.4f},
-        { 24.5f, -11.5f, 10.8f, 7.6f},
-        {-34.0f,   5.4f, 9.2f, 7.2f},
-        {-20.2f,  14.6f, 7.4f, 12.2f},
-        { -0.3f,  11.6f, 9.4f, 7.8f},
+        {-18.3f, -11.8f, 9.6f, 7.6f}, {  6.6f, -11.4f, 10.6f, 7.4f}, { 24.5f, -11.5f, 10.8f, 7.6f},
+        {-34.0f,   5.4f, 9.2f, 7.2f}, {-20.2f,  14.6f, 7.4f, 12.2f}, { -0.3f,  11.6f, 9.4f, 7.8f},
         { 20.0f,  11.5f, 9.8f, 7.6f}
     };
     for (auto& h : hs) {
@@ -571,17 +568,24 @@ void Game::renderMinimap(float mx, float my, float sz) {
     Vec2 pp = mp(playerPos.x, playerPos.z);
     ui.line(pp.x, pp.y, pp.x + std::sin(yaw) * 9.0f, pp.y + std::cos(yaw) * 9.0f, 2.0f, 1.0f, 0.95f, 0.7f, 1.0f);
     ui.rect(pp.x - 3, pp.y - 3, 6, 6, 1.0f, 1.0f, 1.0f, 1.0f);
+    ui.textCenter(cx, my + 2, "С", 0.7f, 0.9f, 0.85f, 0.6f);
 }
 
 void Game::renderUI() {
     ui.begin(winW, winH);
     float W = (float)winW, H = (float)winH;
 
+    if (showFPS) {
+        char fb[32];
+        std::snprintf(fb, sizeof(fb), "FPS: %.0f", fpsSmooth);
+        ui.text(W - 95, 16, fb, 0.95f, 0.45f, 0.95f, 0.45f);
+    }
+
     if (state == GameState::MAIN_MENU) {
-        ui.rect(0, 0, W * 0.42f, H, 0.03f, 0.03f, 0.03f, 0.62f);
+        ui.rect(0, 0, W * 0.42f, H, 0.03f, 0.03f, 0.03f, 0.64f);
         ui.text(46, 52, "S.T.A.L.K.E.R.", 2.2f, 0.94f, 0.74f, 0.32f, 1.0f);
         ui.text(50, 108, "ТЕНЬ ЧЕРНОБЫЛЯ — КОРДОН", 1.15f, 0.82f, 0.78f, 0.68f, 0.95f);
-        ui.text(50, 138, "X-Ray GL 3.3 | Single EXE | БЕЗ SSE 4.2", 0.85f, 0.58f, 0.56f, 0.50f, 0.9f);
+        ui.text(50, 138, "X-Ray GL 3.3 | HD Single EXE | SSE 4.2", 0.85f, 0.58f, 0.56f, 0.50f, 0.9f);
         float bx = 52, by = 220, bw = 270, bh = 44, gap = 56;
         if (ui.button(bx, by + 0 * gap, bw, bh, "НОВАЯ ИГРА", mouseX, mouseY, mouseClicked)) {
             gAudio.playOneShot("click", 0.6f);
@@ -594,13 +598,16 @@ void Game::renderUI() {
             state = GameState::OPTIONS;
         }
         if (ui.button(bx, by + 3 * gap, bw, bh, "ВЫХОД", mouseX, mouseY, mouseClicked)) wantQuit = true;
-        ui.text(46, H - 38, "Деревня новичков • Бункер Сидоровича • Динамические тени • HDR", 0.85f, 0.72f, 0.68f, 0.60f, 0.85f);
+        ui.text(46, H - 38, "Деревня новичков • Бункер Сидоровича • Гитара • F1 — FPS", 0.85f, 0.72f, 0.68f, 0.60f, 0.85f);
     } else if (state == GameState::PLAYING) {
         float cx = W * 0.5f, cy = H * 0.5f, g = 6 + recoil * 240;
         ui.rect(cx - g - 8, cy - 1, 8, 2, 0.9f, 0.85f, 0.65f, 0.8f);
         ui.rect(cx + g, cy - 1, 8, 2, 0.9f, 0.85f, 0.65f, 0.8f);
         ui.rect(cx - 1, cy - g - 8, 2, 8, 0.9f, 0.85f, 0.65f, 0.8f);
         ui.rect(cx - 1, cy + g, 2, 8, 0.9f, 0.85f, 0.65f, 0.8f);
+        if (weapon != 1 && recoil > 0.015f) {
+            ui.rect(W * 0.58f, H * 0.57f, 46, 42, 1.0f, 0.82f, 0.30f, 0.72f);
+        }
         renderMinimap(16, 16, 165);
         ui.text(22, 188, "КОРДОН — ДЕРЕВНЯ НОВИЧКОВ", 0.82f, 0.85f, 0.80f, 0.66f);
         ui.rect(16, H - 96, 230, 80, 0.05f, 0.05f, 0.05f, 0.78f);
@@ -622,17 +629,11 @@ void Game::renderUI() {
         else std::snprintf(ab, sizeof(ab), "ПАТР: %d   [L] ФОНАРЬ:%s", (weapon == 2 ? ammoPM : ammoAK), flashlightOn ? "ВКЛ" : "ВЫКЛ");
         ui.text(W - 226, H - 44, ab, 0.82f, 0.82f, 0.80f, 0.74f);
         std::string prompt;
-        if (!world.artifactTaken && len3(playerPos - world.artifactPos) < 2.8f) {
-            prompt = "[F] Взять артефакт «Медуза»";
-        } else if (!world.stashTaken && len3(playerPos - world.stashPos) < 2.8f) {
-            prompt = "[F] Обыскать тайник";
-        } else {
-            for (auto& n : world.npcs) {
-                if (len3(playerPos - n.pos) < 3.5f) {
-                    prompt = "[F] Говорить: " + n.name;
-                    break;
-                }
-            }
+        if (!world.artifactTaken && len3(playerPos - world.artifactPos) < 2.8f) prompt = "[F] Взять артефакт «Медуза»";
+        else if (!world.stashTaken && len3(playerPos - world.stashPos) < 2.8f) prompt = "[F] Обыскать тайник";
+        else {
+            for (auto& n : world.npcs)
+                if (len3(playerPos - n.pos) < 3.5f) { prompt = "[F] Говорить: " + n.name; break; }
         }
         if (!prompt.empty()) {
             ui.rect(cx - 155, H - 148, 310, 34, 0.04f, 0.04f, 0.04f, 0.82f);
@@ -643,17 +644,6 @@ void Game::renderUI() {
             ui.rect(cx - 280, 20, 560, 38, 0.05f, 0.05f, 0.05f, 0.82f);
             ui.textCenter(cx, 28, toastText, 0.9f, 0.95f, 0.85f, 0.52f);
         }
-        float bob = std::sin(timeSec * 5.0f) * 3.0f + recoil * 260.0f;
-        if (weapon == 2) {
-            if (recoil > 0.015f) ui.rect(W * 0.625f - 18, H * 0.63f + bob - 20, 56, 44, 1.0f, 0.78f, 0.25f, 0.72f);
-            ui.rect(W * 0.64f, H * 0.68f + bob, 48, 180, 0.14f, 0.14f, 0.15f, 1.0f);
-            ui.rect(W * 0.625f, H * 0.66f + bob, 72, 42, 0.22f, 0.22f, 0.24f, 1.0f);
-        } else if (weapon == 3) {
-            if (recoil > 0.013f) ui.rect(W * 0.58f, H * 0.62f + bob - 12, 62, 52, 1.0f, 0.78f, 0.25f, 0.72f);
-            ui.rect(W * 0.60f, H * 0.65f + bob, 190, 54, 0.13f, 0.13f, 0.14f, 1.0f);
-            ui.rect(W * 0.62f, H * 0.70f + bob, 75, 110, 0.38f, 0.21f, 0.10f, 1.0f);
-            ui.rect(W * 0.70f, H * 0.62f + bob, 28, 140, 0.16f, 0.14f, 0.12f, 1.0f);
-        }
     } else if (state == GameState::PAUSED) {
         ui.rect(0, 0, W, H, 0, 0, 0, 0.55f);
         float px = W * 0.5f - 160, py = H * 0.5f - 160;
@@ -661,14 +651,8 @@ void Game::renderUI() {
         ui.border(px, py, 320, 320, 2.0f, 0.65f, 0.55f, 0.35f, 1.0f);
         ui.textCenter(W * 0.5f, py + 18, "ПАУЗА", 1.3f, 0.95f, 0.78f, 0.38f);
         if (ui.button(px + 35, py + 68, 250, 40, "ПРОДОЛЖИТЬ", mouseX, mouseY, mouseClicked)) state = GameState::PLAYING;
-        if (ui.button(px + 35, py + 118, 250, 40, "СОХРАНИТЬ (F5)", mouseX, mouseY, mouseClicked)) {
-            saveGame();
-            state = GameState::PLAYING;
-        }
-        if (ui.button(px + 35, py + 168, 250, 40, "НАСТРОЙКИ", mouseX, mouseY, mouseClicked)) {
-            menuWasPlaying = true;
-            state = GameState::OPTIONS;
-        }
+        if (ui.button(px + 35, py + 118, 250, 40, "СОХРАНИТЬ (F5)", mouseX, mouseY, mouseClicked)) { saveGame(); state = GameState::PLAYING; }
+        if (ui.button(px + 35, py + 168, 250, 40, "НАСТРОЙКИ", mouseX, mouseY, mouseClicked)) { menuWasPlaying = true; state = GameState::OPTIONS; }
         if (ui.button(px + 35, py + 218, 250, 40, "ГЛАВНОЕ МЕНЮ", mouseX, mouseY, mouseClicked)) state = GameState::MAIN_MENU;
     } else if (state == GameState::OPTIONS) {
         ui.rect(0, 0, W, H, 0, 0, 0, 0.65f);
@@ -686,9 +670,8 @@ void Game::renderUI() {
             if (v > 1.05f) v = 0.0f;
             gAudio.setMasterVolume(v);
         }
-        if (ui.button(px + 100, py + 300, 220, 42, "НАЗАД", mouseX, mouseY, mouseClicked)) {
+        if (ui.button(px + 100, py + 300, 220, 42, "НАЗАД", mouseX, mouseY, mouseClicked))
             state = menuWasPlaying ? GameState::PAUSED : GameState::MAIN_MENU;
-        }
     } else if (state == GameState::INVENTORY) {
         ui.rect(0, 0, W, H, 0, 0, 0, 0.65f);
         float px = W * 0.5f - 260, py = 80, ph = H - 160;
@@ -696,8 +679,7 @@ void Game::renderUI() {
         ui.border(px, py, 520, ph, 2.0f, 0.65f, 0.55f, 0.35f, 1.0f);
         ui.textCenter(W * 0.5f, py + 16, "ИНВЕНТАРЬ — " + std::to_string((int)money) + " RU", 1.2f, 0.95f, 0.8f, 0.4f);
         float iy = py + 62;
-        for (size_t i = 0; i < inv.size(); ++i) {
-            auto& it = inv[i];
+        for (auto& it : inv) {
             std::string lb = it.name + "  x" + std::to_string(it.qty) + "  (клик — использовать)";
             if (ui.button(px + 24, iy, 472, 38, lb, mouseX, mouseY, mouseClicked)) {
                 if (it.id == "medkit") { hp = std::min(100.0f, hp + 55.0f); it.qty--; }
@@ -737,8 +719,7 @@ void Game::renderUI() {
             if (hasM && ui.button(px + 310, py + 120, 286, 40, "СДАТЬ «МЕДУЗУ» (+2500 RU)", mouseX, mouseY, mouseClicked)) {
                 for (auto& it : inv) if (it.id == "af_medusa") it.qty--;
                 inv.erase(std::remove_if(inv.begin(), inv.end(), [](const ItemSlot& s){ return s.qty <= 0; }), inv.end());
-                money += 2500;
-                questMedusaDone = true;
+                money += 2500; questMedusaDone = true;
                 gAudio.playOneShot("pda", 0.7f);
                 showToast("Задание выполнено! Сидорович выдал 2500 RU.");
                 state = GameState::PLAYING;
@@ -765,15 +746,12 @@ void Game::renderUI() {
             std::string lb = it.name + "  (" + std::to_string(it.price) + " RU) x" + std::to_string(it.qty);
             if (it.qty > 0 && ui.button(px + 24, ty, 330, 38, lb, mouseX, mouseY, mouseClicked)) {
                 if (money >= it.price) {
-                    money -= it.price;
-                    it.qty--;
+                    money -= it.price; it.qty--;
                     if (it.id == "ammo9") ammoPM += 16;
                     else if (it.id == "ammo545") ammoAK += 30;
                     else addInvItem(inv, it.id, it.name, 1, it.price);
                     gAudio.playOneShot("click", 0.6f);
-                } else {
-                    showToast("Недостаточно денег!");
-                }
+                } else showToast("Недостаточно денег!");
             }
             ty += 46;
         }
@@ -783,9 +761,7 @@ void Game::renderUI() {
             int sp = (int)(it.price * 0.65f);
             std::string lb = it.name + "  (+" + std::to_string(sp) + " RU) x" + std::to_string(it.qty);
             if (it.qty > 0 && ui.button(px + 375, py2, 320, 38, lb, mouseX, mouseY, mouseClicked)) {
-                money += sp;
-                it.qty--;
-                gAudio.playOneShot("click", 0.6f);
+                money += sp; it.qty--; gAudio.playOneShot("click", 0.6f);
             }
             py2 += 46;
         }
@@ -795,8 +771,7 @@ void Game::renderUI() {
         ui.rect(0, 0, W, H, 0.2f, 0.02f, 0.02f, 0.78f);
         ui.textCenter(W * 0.5f, H * 0.4f, "ПОГИБ В ЗОНЕ", 2.0f, 0.95f, 0.25f, 0.20f);
         if (ui.button(W * 0.5f - 130, H * 0.55f, 260, 44, "НАЧАТЬ ЗАНОВО", mouseX, mouseY, mouseClicked)) {
-            resetNewGame();
-            state = GameState::PLAYING;
+            resetNewGame(); state = GameState::PLAYING;
         }
     }
 
@@ -806,6 +781,7 @@ void Game::renderUI() {
 }
 
 void Game::render() {
+    if (fbW < 64 || fbH < 64) return;
     renderShadowPass();
 
     Vec3 camPos, camTarget;
@@ -823,6 +799,7 @@ void Game::render() {
     }
 
     renderWorldPass(camPos, camTarget, fov);
+    renderWeaponViewmodel();
     renderPostPass();
     renderUI();
 }

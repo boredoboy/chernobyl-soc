@@ -2,9 +2,17 @@
 #include "assets.h"
 #include "game.h"
 #include <string>
+#include <cstdio>
+
+// Force switchable-graphics laptops (Intel HD + AMD Radeon R5 M200 / NVIDIA) to use the dedicated GPU!
+extern "C" {
+    __declspec(dllexport) DWORD NvOptimusEnablement = 0x00000001;
+    __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+}
 
 static Game gGame;
 static bool gRunning = true;
+static bool gGLReady = false;
 static bool gMouseLocked = false;
 static HWND gHwnd = nullptr;
 
@@ -23,7 +31,17 @@ static std::string detectExeDir() {
     return s;
 }
 
+static LONG WINAPI crashHandler(EXCEPTION_POINTERS* ep) {
+    char msg[256] = {};
+    unsigned long code = ep && ep->ExceptionRecord ? ep->ExceptionRecord->ExceptionCode : 0;
+    std::snprintf(msg, sizeof(msg), "Fatal crash code: 0x%08lX (see xray_error.log)", code);
+    logDiag(msg);
+    MessageBoxA(nullptr, msg, "X-Ray Crash", MB_ICONERROR);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
 static void setMouseLock(bool lock) {
+    if (lock && GetForegroundWindow() != gHwnd) lock = false;
     if (lock == gMouseLocked) return;
     gMouseLocked = lock;
     ShowCursor(!lock);
@@ -44,17 +62,20 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         PostQuitMessage(0);
         return 0;
     case WM_SIZE: {
+        // FIX: Never touch OpenGL before context & function pointers are initialized!
+        if (!gGLReady) return 0;
         int w = LOWORD(lp), ht = HIWORD(lp);
-        if (w > 0 && ht > 0) gGame.resize(w, ht);
+        if (w >= 64 && ht >= 64) gGame.resize(w, ht);
         return 0;
     }
     case WM_KEYDOWN:
-        gGame.onKeyDown((int)wp);
+        if (gGLReady) gGame.onKeyDown((int)wp);
         return 0;
     case WM_KEYUP:
-        gGame.onKeyUp((int)wp);
+        if (gGLReady) gGame.onKeyUp((int)wp);
         return 0;
     case WM_MOUSEMOVE: {
+        if (!gGLReady) return 0;
         int mx = (short)LOWORD(lp), my = (short)HIWORD(lp);
         gGame.onMousePos((float)mx, (float)my);
         if (gMouseLocked) {
@@ -72,10 +93,10 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_LBUTTONDOWN:
-        gGame.mouseClicked = true;
+        if (gGLReady) gGame.mouseClicked = true;
         return 0;
     case WM_RBUTTONDOWN:
-        gGame.rightClicked = true;
+        if (gGLReady) gGame.rightClicked = true;
         return 0;
     }
     return DefWindowProcW(h, msg, wp, lp);
@@ -83,6 +104,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 
 int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
     gBasePath = detectExeDir();
+    SetUnhandledExceptionFilter(crashHandler);
     initEmbeddedAssets();
 
     WNDCLASSW wc = {};
@@ -97,8 +119,8 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
     int initW = 1280, initH = 720;
     RECT rc = { 0, 0, initW, initH };
     AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
-    gHwnd = CreateWindowExW(0, wc.lpszClassName, L"S.T.A.L.K.E.R.: Тень Чернобыля [No SSE 4.2]",
-                            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+    gHwnd = CreateWindowExW(0, wc.lpszClassName, L"S.T.A.L.K.E.R.: Тень Чернобыля [HD • SSE 4.2]",
+                            WS_OVERLAPPEDWINDOW,
                             CW_USEDEFAULT, CW_USEDEFAULT,
                             rc.right - rc.left, rc.bottom - rc.top,
                             nullptr, nullptr, hInst, nullptr);
@@ -114,34 +136,54 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
     pfd.cDepthBits = 24;
     pfd.cStencilBits = 8;
     int pf = ChoosePixelFormat(hdc, &pfd);
-    SetPixelFormat(hdc, pf, &pfd);
+    if (!pf || !SetPixelFormat(hdc, pf, &pfd)) {
+        MessageBoxW(gHwnd, L"Не удалось настроить формат пикселей OpenGL.", L"X-Ray Error", MB_ICONERROR);
+        return 1;
+    }
 
     HGLRC tmpRC = wglCreateContext(hdc);
-    wglMakeCurrent(hdc, tmpRC);
+    if (!tmpRC || !wglMakeCurrent(hdc, tmpRC)) {
+        MessageBoxW(gHwnd, L"Не удалось создать контекст OpenGL.", L"X-Ray Error", MB_ICONERROR);
+        return 1;
+    }
     auto wglCreateContextAttribsARB = (PFNWGLCREATECONTEXTATTRIBSARBPROC)wglGetProcAddress("wglCreateContextAttribsARB");
     HGLRC rc33 = tmpRC;
     if (wglCreateContextAttribsARB) {
-        int attribs[] = {
-            WGL_CONTEXT_MAJOR_VERSION_ARB, 3,
-            WGL_CONTEXT_MINOR_VERSION_ARB, 3,
-            WGL_CONTEXT_PROFILE_MASK_ARB, WGL_CONTEXT_CORE_PROFILE_BIT_ARB,
-            0
-        };
-        HGLRC tryRC = wglCreateContextAttribsARB(hdc, nullptr, attribs);
-        if (tryRC) {
-            wglMakeCurrent(nullptr, nullptr);
-            wglDeleteContext(tmpRC);
-            rc33 = tryRC;
-            wglMakeCurrent(hdc, rc33);
+        const int versions[][2] = { {3, 3}, {3, 2}, {3, 1} };
+        for (int i = 0; i < 3; ++i) {
+            int attribs[] = {
+                WGL_CONTEXT_MAJOR_VERSION_ARB, versions[i][0],
+                WGL_CONTEXT_MINOR_VERSION_ARB, versions[i][1],
+                WGL_CONTEXT_PROFILE_MASK_ARB, WGL_CONTEXT_CORE_PROFILE_BIT_ARB,
+                0
+            };
+            HGLRC tryRC = wglCreateContextAttribsARB(hdc, nullptr, attribs);
+            if (tryRC) {
+                wglMakeCurrent(nullptr, nullptr);
+                wglDeleteContext(tmpRC);
+                rc33 = tryRC;
+                wglMakeCurrent(hdc, rc33);
+                break;
+            }
         }
     }
 
     if (!loadOpenGLFunctions()) {
-        MessageBoxW(gHwnd, L"OpenGL 3.3 Core не поддерживается видеодрайвером.", L"X-Ray Error", MB_ICONERROR);
+        MessageBoxW(gHwnd, L"OpenGL 3.3 Core не поддерживается видеодрайвером. Обновите драйвер AMD/Intel.", L"X-Ray Error", MB_ICONERROR);
         return 1;
     }
 
-    gGame.init(initW, initH);
+    const char* ren = (const char*)glGetString(GL_RENDERER);
+    const char* ver = (const char*)glGetString(GL_VERSION);
+    if (ren && ver) logDiag(std::string("GPU: ") + ren + " | OpenGL: " + ver);
+
+    if (!gGame.init(initW, initH)) {
+        MessageBoxW(gHwnd, L"Ошибка инициализации шейдеров/сцены. Проверьте xray_error.log", L"X-Ray Error", MB_ICONERROR);
+        return 1;
+    }
+    gGLReady = true;
+    ShowWindow(gHwnd, SW_SHOW);
+    UpdateWindow(gHwnd);
 
     LARGE_INTEGER freq, last, now;
     QueryPerformanceFrequency(&freq);
@@ -159,10 +201,15 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
 
         setMouseLock(gGame.needsMouseLock());
         gGame.update(dt);
-        gGame.render();
-        SwapBuffers(hdc);
+        if (!IsIconic(gHwnd)) {
+            gGame.render();
+            SwapBuffers(hdc);
+        } else {
+            Sleep(16);
+        }
     }
 
+    gGLReady = false;
     setMouseLock(false);
     gGame.shutdown();
     wglMakeCurrent(nullptr, nullptr);
