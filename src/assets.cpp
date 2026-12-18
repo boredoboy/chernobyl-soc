@@ -7,12 +7,82 @@
 std::string gBasePath = ".";
 AudioMixer gAudio;
 
+struct EmbeddedEntry {
+    const uint8_t* ptr;
+    uint32_t size;
+};
+
+static std::map<std::string, EmbeddedEntry> gEmbedded;
+
+static std::string normalizeRel(const std::string& s) {
+    std::string r = s;
+    for (char& c : r) if (c == '\\') c = '/';
+    while (r.rfind("./", 0) == 0) r = r.substr(2);
+    return r;
+}
+
+void initEmbeddedAssets() {
+    gEmbedded.clear();
+    HRSRC hr = FindResourceA(nullptr, MAKEINTRESOURCEA(101), RT_RCDATA);
+    if (!hr) return;
+    HGLOBAL hg = LoadResource(nullptr, hr);
+    if (!hg) return;
+    const uint8_t* base = (const uint8_t*)LockResource(hg);
+    DWORD total = SizeofResource(nullptr, hr);
+    if (!base || total < 8) return;
+
+    uint32_t magic = 0, count = 0;
+    std::memcpy(&magic, base, 4);
+    std::memcpy(&count, base + 4, 4);
+    if (magic != 0x504B4147u) return;
+
+    size_t pos = 8;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (pos + 2 > total) break;
+        uint16_t pathLen = 0;
+        std::memcpy(&pathLen, base + pos, 2);
+        pos += 2;
+        if (pos + pathLen + 4 > total) break;
+        std::string key((const char*)(base + pos), pathLen);
+        pos += pathLen;
+        uint32_t sz = 0;
+        std::memcpy(&sz, base + pos, 4);
+        pos += 4;
+        if (pos + sz > total) break;
+        gEmbedded[normalizeRel(key)] = { base + pos, sz };
+        pos += sz;
+    }
+}
+
 std::string resolvePath(const std::string& rel) {
     std::string p1 = gBasePath + "/" + rel;
     if (GetFileAttributesA(p1.c_str()) != INVALID_FILE_ATTRIBUTES) return p1;
     std::string p2 = gBasePath + "/../" + rel;
     if (GetFileAttributesA(p2.c_str()) != INVALID_FILE_ATTRIBUTES) return p2;
     return rel;
+}
+
+bool loadAssetBytes(const std::string& rel, std::vector<uint8_t>& out) {
+    // Allow optional disk override if a user places a modded file next to the EXE
+    std::string path = resolvePath(rel);
+    if (GetFileAttributesA(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        std::ifstream f(path, std::ios::binary | std::ios::ate);
+        if (f) {
+            std::streamsize sz = f.tellg();
+            if (sz > 0) {
+                f.seekg(0, std::ios::beg);
+                out.resize((size_t)sz);
+                if (f.read((char*)out.data(), sz)) return true;
+            }
+        }
+    }
+    // Load directly from embedded EXE resource!
+    auto it = gEmbedded.find(normalizeRel(rel));
+    if (it != gEmbedded.end() && it->second.ptr && it->second.size > 0) {
+        out.assign(it->second.ptr, it->second.ptr + it->second.size);
+        return true;
+    }
+    return false;
 }
 
 GLuint createSolidTexture(uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
@@ -26,22 +96,22 @@ GLuint createSolidTexture(uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
 }
 
 GLuint loadTextureTGA(const std::string& rel, bool clampEdge) {
-    std::string path = resolvePath(rel);
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return createSolidTexture(130, 125, 118, 255);
-    uint8_t hdr[18];
-    f.read((char*)hdr, 18);
-    if (!f || hdr[2] != 2) return createSolidTexture(130, 125, 118, 255);
+    std::vector<uint8_t> file;
+    if (!loadAssetBytes(rel, file) || file.size() < 18) return createSolidTexture(130, 125, 118, 255);
+    const uint8_t* hdr = file.data();
+    if (hdr[2] != 2) return createSolidTexture(130, 125, 118, 255);
     int w = hdr[12] | (hdr[13] << 8);
     int h = hdr[14] | (hdr[15] << 8);
     int bpp = hdr[16];
     bool topDown = (hdr[17] & 0x20) != 0;
     if (w <= 0 || h <= 0 || (bpp != 24 && bpp != 32)) return createSolidTexture(130, 125, 118, 255);
-    f.seekg(hdr[0], std::ios::cur);
     int ch = bpp / 8;
-    std::vector<uint8_t> raw((size_t)w * h * ch);
-    f.read((char*)raw.data(), (std::streamsize)raw.size());
-    std::vector<uint8_t> rgba((size_t)w * h * 4);
+    size_t dataOff = 18 + (size_t)hdr[0];
+    size_t needed = (size_t)w * (size_t)h * (size_t)ch;
+    if (dataOff + needed > file.size()) return createSolidTexture(130, 125, 118, 255);
+    const uint8_t* raw = file.data() + dataOff;
+
+    std::vector<uint8_t> rgba((size_t)w * (size_t)h * 4);
     for (int y = 0; y < h; ++y) {
         int dstY = topDown ? (h - 1 - y) : y;
         for (int x = 0; x < w; ++x) {
@@ -65,8 +135,9 @@ GLuint loadTextureTGA(const std::string& rel, bool clampEdge) {
 }
 
 static std::string readAllText(const std::string& rel) {
-    std::ifstream f(resolvePath(rel));
-    std::stringstream ss; ss << f.rdbuf(); return ss.str();
+    std::vector<uint8_t> buf;
+    if (!loadAssetBytes(rel, buf)) return "";
+    return std::string((const char*)buf.data(), buf.size());
 }
 
 static GLuint compileShader(GLenum type, const std::string& src) {
@@ -222,26 +293,32 @@ void AudioMixer::shutdown() {
 }
 
 void AudioMixer::loadClip(const std::string& name, const std::string& rel) {
-    std::ifstream f(resolvePath(rel), std::ios::binary);
-    if (!f) return;
-    char id[4]; f.read(id, 4);
-    if (std::strncmp(id, "RIFF", 4) != 0) return;
-    uint32_t tmp = 0; f.read((char*)&tmp, 4); f.read(id, 4);
+    std::vector<uint8_t> buf;
+    if (!loadAssetBytes(rel, buf) || buf.size() < 12) return;
+    if (std::memcmp(buf.data(), "RIFF", 4) != 0) return;
+    if (std::memcmp(buf.data() + 8, "WAVE", 4) != 0) return;
+
     SoundClip clip;
-    while (f.read(id, 4)) {
-        uint32_t sz = 0; f.read((char*)&sz, 4);
-        if (std::strncmp(id, "fmt ", 4) == 0) {
-            uint16_t fmt = 0, ch = 0; uint32_t sr = 22050;
-            f.read((char*)&fmt, 2); f.read((char*)&ch, 2); f.read((char*)&sr, 4);
+    size_t pos = 12;
+    while (pos + 8 <= buf.size()) {
+        const char* id = (const char*)(buf.data() + pos);
+        pos += 4;
+        uint32_t sz = 0;
+        std::memcpy(&sz, buf.data() + pos, 4);
+        pos += 4;
+        if (pos + sz > buf.size()) break;
+        if (std::memcmp(id, "fmt ", 4) == 0 && sz >= 8) {
+            uint32_t sr = 22050;
+            std::memcpy(&sr, buf.data() + pos + 4, 4);
             clip.sampleRate = (int)sr;
-            if (sz > 8) f.seekg((std::streamoff)(sz - 8), std::ios::cur);
-        } else if (std::strncmp(id, "data", 4) == 0) {
-            clip.samples.resize(sz / 2);
-            f.read((char*)clip.samples.data(), (std::streamsize)sz);
+        } else if (std::memcmp(id, "data", 4) == 0) {
+            size_t count = sz / 2;
+            clip.samples.resize(count);
+            std::memcpy(clip.samples.data(), buf.data() + pos, count * 2);
             break;
-        } else {
-            f.seekg((std::streamoff)sz, std::ios::cur);
         }
+        pos += sz;
+        if (sz & 1u) pos += 1;
     }
     if (!clip.samples.empty()) clips[name] = std::move(clip);
 }

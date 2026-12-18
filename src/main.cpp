@@ -83,15 +83,13 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 
 int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
     gBasePath = detectExeDir();
-    if (GetFileAttributesA((gBasePath + "/gamedata").c_str()) == INVALID_FILE_ATTRIBUTES) {
-        size_t p = gBasePath.find_last_of("\\/");
-        if (p != std::string::npos) gBasePath = gBasePath.substr(0, p);
-    }
+    initEmbeddedAssets();
 
     WNDCLASSW wc = {};
     wc.style = CS_OWNDC;
     wc.lpfnWndProc = WndProc;
     wc.hInstance = hInst;
+    wc.hIcon = LoadIconW(hInst, MAKEINTRESOURCEW(1));
     wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
     wc.lpszClassName = L"ChernobylSoC_Class";
     RegisterClassW(&wc);

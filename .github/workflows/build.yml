@@ -1,4 +1,4 @@
-name: Build Chernobyl SoC (No SSE 4.2)
+name: Build Chernobyl SoC (Single EXE, No SSE 4.2)
 
 on:
   push:
@@ -44,15 +44,19 @@ jobs:
           update: false
           install: mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils
 
-      - name: Generate gamedata (textures, normal maps, shaders, configs, wav)
+      - name: Generate & pack all game assets into embedded resource
         run: |
-          mkdir -p dist/bin dist/user/logs dist/user/savedgames
-          python tools/generate_gamedata.py dist
+          rm -rf build_gamedata build_assets
+          mkdir -p build_gamedata build_assets
+          python tools/generate_gamedata.py build_gamedata build_assets
+          ls -lh build_assets/
 
-      - name: Compile XR_3DA.exe (Strict x86-64 SSE2 only - NO SSE 4.2)
+      - name: Compile single standalone Chernobyl_SoC.exe (NO SSE 4.2)
         run: |
           export PATH="/c/msys64/mingw64/bin:$PATH"
           g++ --version
+          windres --version | head -n 1
+          windres -I build_assets build_assets/resources.rc -O coff -o build_assets/resources.o
           g++ -std=c++17 -O2 \
             -finput-charset=UTF-8 -fexec-charset=UTF-8 \
             -march=x86-64 -mtune=generic \
@@ -60,15 +64,17 @@ jobs:
             -mno-avx -mno-avx2 -mno-popcnt -mno-fma \
             -Wall -Wno-unused-function -Wno-missing-field-initializers \
             src/gl_loader.cpp src/assets.cpp src/world.cpp src/ui.cpp src/game.cpp src/main.cpp \
-            -o dist/bin/XR_3DA.exe \
+            build_assets/resources.o \
+            -o Chernobyl_SoC.exe \
             -static -static-libgcc -static-libstdc++ -mwindows \
             -lopengl32 -lgdi32 -luser32 -lwinmm -lshell32
+          ls -lh Chernobyl_SoC.exe
 
       - name: Verify NO SSE 4.2 opcodes in compiled executable
         run: |
           export PATH="/c/msys64/mingw64/bin:$PATH"
-          echo "Checking XR_3DA.exe for SSE4.2 instructions..."
-          objdump -d dist/bin/XR_3DA.exe | grep -E '\b(crc32|pcmpestrm|pcmpestri|pcmpistrm|pcmpistri|pcmpgtq|popcnt)\b' > bad_ops.txt || true
+          echo "Checking Chernobyl_SoC.exe for SSE4.2 instructions..."
+          objdump -d Chernobyl_SoC.exe | grep -E '\b(crc32|pcmpestrm|pcmpestri|pcmpistrm|pcmpistri|pcmpgtq|popcnt)\b' > bad_ops.txt || true
           if [ -s bad_ops.txt ]; then
             echo "ERROR: Found SSE4.2 instruction(s)!"
             head -n 20 bad_ops.txt
@@ -77,29 +83,8 @@ jobs:
           rm -f bad_ops.txt
           echo "OK: Zero SSE4.2 opcodes found!"
 
-      - name: Create launcher and README
-        run: |
-          printf '@echo off\r\ncd /d "%%~dp0"\r\nstart "" "bin\\XR_3DA.exe"\r\n' > dist/RUN_GAME.bat
-          cat << 'EOF' > dist/README.txt
-          Chernobyl: Shadow of Chernobyl (Rookie Village Fan Remake)
-          Сборка: x86-64 baseline (SSE2 only, БЕЗ SSE 4.2), статическая (без лишних DLL).
-          Запуск: RUN_GAME.bat (или bin\XR_3DA.exe)
-
-          Управление:
-            WASD - ходьба          Shift - бег        Ctrl - присяд
-            Space - прыжок         Мышь - обзор       F - говорить/торговать/взять
-            L - фонарик            I - инвентарь      Tab / P - ПДА и карта
-            1 - болт (Электра)     2 - ПМ             3 - АКС-74У
-            ЛКМ - бросок / выстрел F5/F9 - быстрое сохранение / загрузка
-            Esc - меню / пауза
-          EOF
-
-      - name: Package game archive
-        shell: pwsh
-        run: Compress-Archive -Path dist\* -DestinationPath Chernobyl_SoC_Windows_NoSSE42.zip -Force
-
-      - name: Upload playable Windows build artifact
+      - name: Upload single standalone EXE
         uses: actions/upload-artifact@v4
         with:
-          name: Chernobyl_SoC_Windows_NoSSE42
-          path: Chernobyl_SoC_Windows_NoSSE42.zip
+          name: Chernobyl_SoC_EXE
+          path: Chernobyl_SoC.exe

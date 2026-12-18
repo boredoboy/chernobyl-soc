@@ -3,7 +3,8 @@ import os, sys, math, wave, struct
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-OUT = sys.argv[1] if len(sys.argv) > 1 else "dist"
+OUT = sys.argv[1] if len(sys.argv) > 1 else "build_gamedata"
+RES_DIR = sys.argv[2] if len(sys.argv) > 2 else "build_assets"
 
 def makedirs(p):
     os.makedirs(p, exist_ok=True)
@@ -14,19 +15,41 @@ def write_text(rel, content):
     with open(p, "w", encoding="utf-8", newline="\n") as f:
         f.write(content)
 
-def write_tga_rgba(rel, arr):
+def write_tga(rel, arr, keep_alpha=False):
+    """Write uncompressed TGA: 24-bit RGB for opaque textures (smaller single EXE), 32-bit RGBA when alpha needed."""
     p = os.path.join(OUT, rel)
     makedirs(os.path.dirname(p))
     arr = np.asarray(arr)
-    if arr.shape[2] == 3:
-        alpha = np.full((arr.shape[0], arr.shape[1], 1), 255, dtype=np.uint8)
-        arr = np.concatenate([arr, alpha], axis=-1)
-    h, w, _ = arr.shape
-    bgra = arr[:, :, [2, 1, 0, 3]].astype(np.uint8)
-    hdr = struct.pack('<BBBHHBHHHHBB', 0, 0, 2, 0, 0, 0, 0, 0, w, h, 32, 0x28)
-    with open(p, "wb") as f:
-        f.write(hdr)
-        f.write(bgra.tobytes())
+    if keep_alpha:
+        if arr.shape[2] == 3:
+            alpha = np.full((arr.shape[0], arr.shape[1], 1), 255, dtype=np.uint8)
+            arr = np.concatenate([arr, alpha], axis=-1)
+        h, w, _ = arr.shape
+        bgra = arr[:, :, [2, 1, 0, 3]].astype(np.uint8)
+        hdr = struct.pack('<BBBHHBHHHHBB', 0, 0, 2, 0, 0, 0, 0, 0, w, h, 32, 0x28)
+        with open(p, "wb") as f:
+            f.write(hdr)
+            f.write(bgra.tobytes())
+    else:
+        h, w, _ = arr.shape
+        bgr = arr[:, :, [2, 1, 0]].astype(np.uint8)
+        hdr = struct.pack('<BBBHHBHHHHBB', 0, 0, 2, 0, 0, 0, 0, 0, w, h, 24, 0x20)
+        with open(p, "wb") as f:
+            f.write(hdr)
+            f.write(bgr.tobytes())
+
+def write_normal_tga(rel, height, strength=3.0):
+    # Downscale normal maps to 256x256 so the single EXE stays compact while keeping sharp bump lighting
+    if height.shape[0] > 256:
+        im = Image.fromarray(np.clip(height * 255.0, 0, 255).astype(np.uint8)).resize((256, 256), Image.BILINEAR)
+        height = np.asarray(im, dtype=np.float32) / 255.0
+    gx = np.roll(height, -1, axis=1) - np.roll(height, 1, axis=1)
+    gy = np.roll(height, -1, axis=0) - np.roll(height, 1, axis=0)
+    nz = np.ones_like(height, dtype=np.float32) / strength
+    n = np.stack([-gx, gy, nz], axis=-1)
+    n /= np.maximum(np.linalg.norm(n, axis=-1, keepdims=True), 1e-6)
+    rgb = np.clip((n * 0.5 + 0.5) * 255.0, 0, 255).astype(np.uint8)
+    write_tga(rel, rgb, keep_alpha=False)
 
 def tileable_fbm(size, octaves=5, seed=1, base_freq=4):
     rng = np.random.default_rng(seed)
@@ -54,14 +77,6 @@ def tileable_fbm(size, octaves=5, seed=1, base_freq=4):
         amp *= 0.5
     return np.clip(acc / max(norm, 1e-6), 0.0, 1.0)
 
-def height_to_normal(height, strength=3.0):
-    gx = np.roll(height, -1, axis=1) - np.roll(height, 1, axis=1)
-    gy = np.roll(height, -1, axis=0) - np.roll(height, 1, axis=0)
-    nz = np.ones_like(height, dtype=np.float32) / strength
-    n = np.stack([-gx, gy, nz], axis=-1)
-    n /= np.maximum(np.linalg.norm(n, axis=-1, keepdims=True), 1e-6)
-    return np.clip((n * 0.5 + 0.5) * 255.0, 0, 255).astype(np.uint8)
-
 def gen_textures(sz=512):
     print("Generating 512x512 textures & normal maps...")
     rng = np.random.default_rng(77)
@@ -78,8 +93,8 @@ def gen_textures(sz=512):
     leaf = np.clip((n2 - 0.62) * 4.0, 0.0, 1.0)
     img = img * (1.0 - leaf[...,None]*0.65) + np.array([0.41, 0.23, 0.10], np.float32) * (leaf[...,None]*0.65)
     img *= (0.72 + 0.52 * n3[...,None])
-    write_tga_rgba("gamedata/textures/terrain/terrain_autumn_grass.tga", np.clip(img*255.0,0,255).astype(np.uint8))
-    write_tga_rgba("gamedata/textures/terrain/terrain_autumn_grass_nrm.tga", height_to_normal(n2*0.5+n3*0.5, 3.0))
+    write_tga("gamedata/textures/terrain/terrain_autumn_grass.tga", np.clip(img*255.0,0,255).astype(np.uint8))
+    write_normal_tga("gamedata/textures/terrain/terrain_autumn_grass_nrm.tga", n2*0.5+n3*0.5, 3.0)
 
     # 2. Muddy dirt road with tiny pebbles
     n1, n2, n3 = tileable_fbm(sz,5,21,4), tileable_fbm(sz,5,22,16), rng.random((sz,sz), dtype=np.float32)
@@ -87,8 +102,8 @@ def gen_textures(sz=512):
     gravel = (n3 > 0.965).astype(np.float32) * 0.22 - (n3 < 0.04).astype(np.float32) * 0.16
     img += gravel[...,None]
     img *= (0.76 + 0.42 * n2[...,None])
-    write_tga_rgba("gamedata/textures/terrain/terrain_dirt_road.tga", np.clip(img*255.0,0,255).astype(np.uint8))
-    write_tga_rgba("gamedata/textures/terrain/terrain_dirt_road_nrm.tga", height_to_normal(n2*0.6 + gravel*0.8, 3.2))
+    write_tga("gamedata/textures/terrain/terrain_dirt_road.tga", np.clip(img*255.0,0,255).astype(np.uint8))
+    write_normal_tga("gamedata/textures/terrain/terrain_dirt_road_nrm.tga", n2*0.6 + gravel*0.8, 3.2)
 
     # 3. Old weathered brick
     n1, n2 = tileable_fbm(sz,5,31,4), tileable_fbm(sz,4,32,12)
@@ -114,8 +129,8 @@ def gen_textures(sz=512):
                     bh[y0:y1, a:b] = 0.72 + 0.25*pn
     moss = np.clip((n1 - 0.62)*3.0, 0.0, 1.0)
     br = br*(1.0-moss[...,None]*0.42) + np.array([0.16,0.18,0.11], np.float32)*moss[...,None]*0.42
-    write_tga_rgba("gamedata/textures/wall/wall_brick_old.tga", np.clip(br*255.0,0,255).astype(np.uint8))
-    write_tga_rgba("gamedata/textures/wall/wall_brick_old_nrm.tga", height_to_normal(bh, 4.5))
+    write_tga("gamedata/textures/wall/wall_brick_old.tga", np.clip(br*255.0,0,255).astype(np.uint8))
+    write_normal_tga("gamedata/textures/wall/wall_brick_old_nrm.tga", bh, 4.5)
 
     # 4. Peeling pink plaster (House S2)
     n1, n2, n3 = tileable_fbm(sz,5,41,4), tileable_fbm(sz,5,42,10), tileable_fbm(sz,4,43,6)
@@ -125,8 +140,8 @@ def gen_textures(sz=512):
     img = plaster*pmask[...,None] + under*(1.0-pmask[...,None])
     damp = np.clip((1.0-yy)*0.55 + (yy**2)*0.85, 0.0, 1.0) * (0.35+0.65*n3)
     img *= (1.0 - 0.38*damp[...,None])
-    write_tga_rgba("gamedata/textures/wall/wall_plaster_pink.tga", np.clip(img*255.0,0,255).astype(np.uint8))
-    write_tga_rgba("gamedata/textures/wall/wall_plaster_pink_nrm.tga", height_to_normal(pmask*0.6 + n2*0.35, 3.8))
+    write_tga("gamedata/textures/wall/wall_plaster_pink.tga", np.clip(img*255.0,0,255).astype(np.uint8))
+    write_normal_tga("gamedata/textures/wall/wall_plaster_pink_nrm.tga", pmask*0.6 + n2*0.35, 3.8)
 
     # 5. Peeling cream plaster (House N2 side)
     plaster_c = np.stack([0.68+n1*0.14, 0.59+n1*0.13, 0.48+n1*0.11], axis=-1)
@@ -134,8 +149,8 @@ def gen_textures(sz=512):
     cmask = np.clip((n2*0.6+n1*0.4-0.39)*9.0, 0.0, 1.0)
     img_c = plaster_c*cmask[...,None] + under_c*(1.0-cmask[...,None])
     img_c *= (1.0 - 0.38*damp[...,None])
-    write_tga_rgba("gamedata/textures/wall/wall_plaster_cream.tga", np.clip(img_c*255.0,0,255).astype(np.uint8))
-    write_tga_rgba("gamedata/textures/wall/wall_plaster_cream_nrm.tga", height_to_normal(cmask*0.65 + n2*0.35, 3.8))
+    write_tga("gamedata/textures/wall/wall_plaster_cream.tga", np.clip(img_c*255.0,0,255).astype(np.uint8))
+    write_normal_tga("gamedata/textures/wall/wall_plaster_cream_nrm.tga", cmask*0.65 + n2*0.35, 3.8)
 
     # 6. Greenish-blue painted wood siding (House N3)
     n1, n2 = tileable_fbm(sz,5,51,6), tileable_fbm(sz,4,52,20)
@@ -144,16 +159,16 @@ def gen_textures(sz=512):
     grad = 0.85 + 0.15 * (plank / 32.0)
     img = np.stack([0.24+n1*0.10, 0.38+n1*0.12, 0.35+n1*0.11], axis=-1) * grad[...,None]
     img *= (1.0 - 0.65*seam[...,None]) * (0.8 + 0.35*n2[...,None])
-    write_tga_rgba("gamedata/textures/wall/wall_wood_green.tga", np.clip(img*255.0,0,255).astype(np.uint8))
-    write_tga_rgba("gamedata/textures/wall/wall_wood_green_nrm.tga", height_to_normal((1.0-seam)*grad*0.6+n2*0.2, 3.5))
+    write_tga("gamedata/textures/wall/wall_wood_green.tga", np.clip(img*255.0,0,255).astype(np.uint8))
+    write_normal_tga("gamedata/textures/wall/wall_wood_green_nrm.tga", (1.0-seam)*grad*0.6+n2*0.2, 3.5)
 
     # 7. Concrete foundation & bunker walls
     n1, n2 = tileable_fbm(sz,5,61,4), tileable_fbm(sz,5,62,16)
     img = np.stack([0.46+n1*0.14, 0.45+n1*0.13, 0.42+n1*0.12], axis=-1) * (0.76 + 0.42*n2[...,None])
     moss = np.clip((n1-0.65)*3.0, 0.0, 1.0) * np.clip(yy*1.4, 0.0, 1.0)
     img = img*(1.0-moss[...,None]*0.45) + np.array([0.18,0.20,0.12], np.float32)*moss[...,None]*0.45
-    write_tga_rgba("gamedata/textures/crete/concrete_base.tga", np.clip(img*255.0,0,255).astype(np.uint8))
-    write_tga_rgba("gamedata/textures/crete/concrete_base_nrm.tga", height_to_normal(n1*0.4+n2*0.6, 3.2))
+    write_tga("gamedata/textures/crete/concrete_base.tga", np.clip(img*255.0,0,255).astype(np.uint8))
+    write_normal_tga("gamedata/textures/crete/concrete_base_nrm.tga", n1*0.4+n2*0.6, 3.2)
 
     # 8. Corrugated asbestos slate roof (shifer)
     n1, n2 = tileable_fbm(sz,5,71,4), tileable_fbm(sz,4,72,12)
@@ -168,8 +183,8 @@ def gen_textures(sz=512):
     moss = np.clip((n1-0.56)*2.8, 0.0, 1.0)
     sh = sh*(1.0-moss[...,None]*0.5) + np.array([0.22,0.23,0.13], np.float32)*moss[...,None]*0.5
     sh *= (0.78 + 0.38*n2[...,None])
-    write_tga_rgba("gamedata/textures/roof/roof_slate_shifer.tga", np.clip(sh*255.0,0,255).astype(np.uint8))
-    write_tga_rgba("gamedata/textures/roof/roof_slate_shifer_nrm.tga", height_to_normal(sh_h, 5.0))
+    write_tga("gamedata/textures/roof/roof_slate_shifer.tga", np.clip(sh*255.0,0,255).astype(np.uint8))
+    write_normal_tga("gamedata/textures/roof/roof_slate_shifer_nrm.tga", sh_h, 5.0)
 
     # 9. Grey weathered wooden fence planks
     n1, n2 = tileable_fbm(sz,5,81,4), tileable_fbm(sz,4,82,24)
@@ -177,22 +192,22 @@ def gen_textures(sz=512):
     grain = np.sin(xx_i * 0.35 + n1 * 18.0) * 0.5 + 0.5
     wf = np.stack([0.33+grain*0.09, 0.32+grain*0.09, 0.29+grain*0.08], axis=-1)
     wf *= (1.0 - 0.78*p_gap[...,None]) * (0.75 + 0.45*n2[...,None])
-    write_tga_rgba("gamedata/textures/wood/wood_fence_grey.tga", np.clip(wf*255.0,0,255).astype(np.uint8))
-    write_tga_rgba("gamedata/textures/wood/wood_fence_grey_nrm.tga", height_to_normal((1.0-p_gap)*0.7+grain*0.3, 4.0))
+    write_tga("gamedata/textures/wood/wood_fence_grey.tga", np.clip(wf*255.0,0,255).astype(np.uint8))
+    write_normal_tga("gamedata/textures/wood/wood_fence_grey_nrm.tga", (1.0-p_gap)*0.7+grain*0.3, 4.0)
 
     # 10. Dark rotting timber
     wt = np.stack([0.26+grain*0.10, 0.21+grain*0.08, 0.16+grain*0.06], axis=-1) * (0.72 + 0.48*n2[...,None])
-    write_tga_rgba("gamedata/textures/wood/wood_planks_dark.tga", np.clip(wt*255.0,0,255).astype(np.uint8))
-    write_tga_rgba("gamedata/textures/wood/wood_planks_dark_nrm.tga", height_to_normal(grain*0.6+n2*0.4, 3.6))
+    write_tga("gamedata/textures/wood/wood_planks_dark.tga", np.clip(wt*255.0,0,255).astype(np.uint8))
+    write_normal_tga("gamedata/textures/wood/wood_planks_dark_nrm.tga", grain*0.6+n2*0.4, 3.6)
 
     # 11. Poplar tree bark
     n1, n2 = tileable_fbm(sz,5,88,6), tileable_fbm(sz,5,89,24)
     furrow = np.sin(xx_i * 0.22 + n1 * 24.0) * 0.5 + 0.5
     bk = np.stack([0.24+furrow*0.14, 0.22+furrow*0.12, 0.19+furrow*0.10], axis=-1) * (0.68+0.55*n2[...,None])
-    write_tga_rgba("gamedata/textures/wood/wood_bark_poplar.tga", np.clip(bk*255.0,0,255).astype(np.uint8))
-    write_tga_rgba("gamedata/textures/wood/wood_bark_poplar_nrm.tga", height_to_normal(furrow*0.7+n2*0.3, 4.5))
+    write_tga("gamedata/textures/wood/wood_bark_poplar.tga", np.clip(bk*255.0,0,255).astype(np.uint8))
+    write_normal_tga("gamedata/textures/wood/wood_bark_poplar_nrm.tga", furrow*0.7+n2*0.3, 4.5)
 
-    # 12. Autumn leafy foliage cutout
+    # 12. Autumn leafy foliage cutout (needs alpha!)
     fol = Image.new("RGBA", (sz, sz), (0, 0, 0, 0))
     fd = ImageDraw.Draw(fol)
     rf = np.random.default_rng(101)
@@ -209,7 +224,7 @@ def gen_textures(sz=512):
         else:
             c = (int(rf.integers(95,132)), int(rf.integers(58,82)), int(rf.integers(24,38)), 255)
         fd.ellipse([cx-rx, cy-ry, cx+rx, cy+ry], fill=c)
-    write_tga_rgba("gamedata/textures/wood/foliage_autumn.tga", np.asarray(fol))
+    write_tga("gamedata/textures/wood/foliage_autumn.tga", np.asarray(fol), keep_alpha=True)
 
     # 13. Bus side texture (blue & white Soviet PAZ/UAZ)
     n1 = tileable_fbm(sz,5,91,4)
@@ -225,8 +240,8 @@ def gen_textures(sz=512):
     for x0 in range(28, 460, 88):
         ds.rounded_rectangle([x0, 96, x0+72, 232], radius=10, fill=(28,34,38), outline=(22,20,19), width=6)
     ds.rectangle([0, 448, sz, sz], fill=(38,34,32))
-    write_tga_rgba("gamedata/textures/veh/veh_bus_side.tga", np.asarray(pil_s))
-    write_tga_rgba("gamedata/textures/veh/veh_bus_side_nrm.tga", height_to_normal(n1*0.4+rust*0.3, 2.5))
+    write_tga("gamedata/textures/veh/veh_bus_side.tga", np.asarray(pil_s))
+    write_normal_tga("gamedata/textures/veh/veh_bus_side_nrm.tga", n1*0.4+rust*0.3, 2.5)
 
     # 14. Bus rear texture with crisp 5982 XMO plate
     pil_r = Image.fromarray(bus_u8).copy()
@@ -247,19 +262,19 @@ def gen_textures(sz=512):
     dr.text((220, 320), "5982", fill=(28,24,20), font=fnt)
     dr.text((224, 353), "XMO", fill=(28,24,20), font=fnt)
     dr.rectangle([0, 448, sz, sz], fill=(38,34,32))
-    write_tga_rgba("gamedata/textures/veh/veh_bus_rear.tga", np.asarray(pil_r))
+    write_tga("gamedata/textures/veh/veh_bus_rear.tga", np.asarray(pil_r))
 
     # 15. Rusty metal & white car paint
     n1, n2 = tileable_fbm(sz,5,111,4), tileable_fbm(sz,5,112,14)
     rm = np.array([0.34,0.17,0.11], np.float32)*n1[...,None] + np.array([0.22,0.20,0.18], np.float32)*(1.0-n1[...,None])
     rm *= (0.72 + 0.45*n2[...,None])
-    write_tga_rgba("gamedata/textures/veh/veh_rust_metal.tga", np.clip(rm*255.0,0,255).astype(np.uint8))
-    write_tga_rgba("gamedata/textures/veh/veh_rust_metal_nrm.tga", height_to_normal(n1*0.5+n2*0.5, 3.0))
+    write_tga("gamedata/textures/veh/veh_rust_metal.tga", np.clip(rm*255.0,0,255).astype(np.uint8))
+    write_normal_tga("gamedata/textures/veh/veh_rust_metal_nrm.tga", n1*0.5+n2*0.5, 3.0)
 
     wc = np.array([0.66,0.66,0.63], np.float32)*(0.82+0.25*n1[...,None])
     wc_r = np.clip((n2-0.66)*3.5, 0.0, 1.0)
     wc = wc*(1.0-wc_r[...,None]*0.65) + np.array([0.33,0.17,0.10], np.float32)*wc_r[...,None]*0.65
-    write_tga_rgba("gamedata/textures/veh/veh_white_car.tga", np.clip(wc*255.0,0,255).astype(np.uint8))
+    write_tga("gamedata/textures/veh/veh_white_car.tga", np.clip(wc*255.0,0,255).astype(np.uint8))
 
     # 16. Wooden crate
     cr = np.stack([0.36+grain*0.10, 0.29+grain*0.08, 0.20+grain*0.06], axis=-1) * (0.75+0.42*n2[...,None])
@@ -269,23 +284,23 @@ def gen_textures(sz=512):
     dc.line([0,0,sz,sz], fill=(58,44,30), width=26)
     for y in (128,256,384):
         dc.line([0,y,sz,y], fill=(38,28,18), width=6)
-    write_tga_rgba("gamedata/textures/prop/prop_crate.tga", np.asarray(pc))
-    write_tga_rgba("gamedata/textures/prop/prop_crate_nrm.tga", height_to_normal(grain*0.5+n2*0.3, 3.0))
+    write_tga("gamedata/textures/prop/prop_crate.tga", np.asarray(pc))
+    write_normal_tga("gamedata/textures/prop/prop_crate_nrm.tga", grain*0.5+n2*0.3, 3.0)
 
     # 17. Stalker camo & Sidorovich sweater
     sc1, sc2 = tileable_fbm(sz,4,131,8), tileable_fbm(sz,4,132,16)
     camo = np.stack([0.27+sc1*0.12, 0.28+sc1*0.12, 0.20+sc1*0.08], axis=-1)
     p2 = (sc2 > 0.56).astype(np.float32)
     camo = camo*(1.0-p2[...,None]*0.32) + np.array([0.16,0.17,0.12], np.float32)*p2[...,None]*0.32
-    write_tga_rgba("gamedata/textures/act/act_stalker.tga", np.clip(camo*255.0,0,255).astype(np.uint8))
+    write_tga("gamedata/textures/act/act_stalker.tga", np.clip(camo*255.0,0,255).astype(np.uint8))
 
     sid = np.stack([0.42+sc1*0.10, 0.30+sc1*0.08, 0.21+sc1*0.06], axis=-1) * (0.82+0.3*sc2[...,None])
-    write_tga_rgba("gamedata/textures/act/act_sidorovich.tga", np.clip(sid*255.0,0,255).astype(np.uint8))
+    write_tga("gamedata/textures/act/act_sidorovich.tga", np.clip(sid*255.0,0,255).astype(np.uint8))
 
     # Flat default normal map (128, 128, 255)
-    flat = np.zeros((32,32,4), dtype=np.uint8)
-    flat[...,0], flat[...,1], flat[...,2], flat[...,3] = 128, 128, 255, 255
-    write_tga_rgba("gamedata/textures/flat_nrm.tga", flat)
+    flat = np.zeros((32,32,3), dtype=np.uint8)
+    flat[...,0], flat[...,1], flat[...,2] = 128, 128, 255
+    write_tga("gamedata/textures/flat_nrm.tga", flat)
 
 def gen_shaders():
     print("Generating GLSL 330 core shaders...")
@@ -665,71 +680,63 @@ def gen_sounds():
     save_wav("gamedata/sounds/detectors/electro_zap.wav", zap)
 
 def gen_stalker_files():
-    print("Generating authentic S.T.A.L.K.E.R. folder hierarchy & configs...")
-    write_text("fsgame.ltx", """$app_data_root$ = true| false| $fs_root$| user\\
-$game_data$     = true| true|  $fs_root$| gamedata\\
-$game_config$   = true| true|  $game_data$| config\\
-$game_scripts$  = true| true|  $game_data$| scripts\\
-$game_levels$   = true| true|  $game_data$| levels\\
-$game_meshes$   = true| true|  $game_data$| meshes\\
-$game_shaders$  = true| true|  $game_data$| shaders\\
-$game_sounds$   = true| true|  $game_data$| sounds\\
-$game_textures$ = true| true|  $game_data$| textures\\
-$game_saves$    = true| false| $app_data_root$| savedgames\\
-$logs$          = true| false| $app_data_root$| logs\\
-""")
+    print("Generating authentic S.T.A.L.K.E.R. configs & scripts...")
     files = {
-        "gamedata/config/system.ltx": "[info_portions]\nfiles = info_l01escape\n[engine]\nversion = 1.0006\nno_sse42 = true\nrenderer = r2_gl33_core\n",
-        "gamedata/config/alife.ltx": "[alife]\ntime_factor = 1.0\nswitch_distance = 150\nstart_time = 18:45:00\nstart_date = 01.05.2012\n",
-        "gamedata/config/localization.ltx": "[string_table]\nlanguage = rus\nfont_prefix = _cent\n",
-        "gamedata/config/game_levels.ltx": "[levels]\nlevel01 = l01_escape\n[l01_escape]\nname = Кордон\n",
-        "gamedata/config/creatures/actor.ltx": "[actor]\nwalk_speed = 4.2\nsprint_speed = 7.6\ncrouch_speed = 2.0\njump_speed = 5.4\nmax_health = 100\n",
-        "gamedata/config/creatures/m_stalker.ltx": "[stalker]\nsight_range = 60\nfaction = stalker\n",
+        "gamedata/config/system.ltx": "[info_portions]\nfiles = info_l01escape\n[engine]\nversion = 1.0006\nno_sse42 = true\nsingle_exe = true\n",
+        "gamedata/config/alife.ltx": "[alife]\ntime_factor = 1.0\nswitch_distance = 150\nstart_time = 18:45:00\n",
         "gamedata/config/creatures/stalkers_esc.ltx": "[esc_trader]\nname = Сидорович\npos = -49.0, -2.8, -11.5\n[esc_wolf]\nname = Волк\npos = -0.6, 0.0, -10.5\n",
-        "gamedata/config/gameplay/character_desc_escape.xml": "<xml><specific_character id='escape_trader'><name>Сидорович</name><bio>Местный торговец в бункере на Кордоне.</bio></specific_character></xml>\n",
-        "gamedata/config/gameplay/dialogs_escape.xml": "<game_dialogs><dialog id='esc_trader_start'><phrase id='0'><text>Привет, Меченый! Заходи, поторгуем.</text></phrase></dialog></game_dialogs>\n",
-        "gamedata/config/gameplay/tasks_escape.xml": "<game_tasks><game_task id='esc_find_medusa'><title>Найти артефакт «Медуза» у аномалии</title></game_task><game_task id='esc_talk_wolf'><title>Поговорить с Волком у погреба</title></game_task></game_tasks>\n",
-        "gamedata/config/gameplay/info_l01escape.xml": "<game_information_portions><info_portion id='esc_tutorial_start'/><info_portion id='esc_wolf_met'/></game_information_portions>\n",
-        "gamedata/config/misc/items.ltx": "[medkit]\ncost=300\n[bandage]\ncost=100\n[conserva]\ncost=150\n[vodka]\ncost=200\n[af_medusa]\ncost=2500\n",
-        "gamedata/config/misc/trade_trader.ltx": "[trader]\nbuy_condition = 0.65\nsell_condition = 1.15\n[supplies_start]\nmedkit = 8\nbandage = 12\nconserva = 8\nvodka = 5\nammo_9x18 = 6\nammo_545x39 = 6\n",
-        "gamedata/config/misc/quest_items.ltx": "[af_medusa_quest]\nname = Артефакт «Медуза»\ninv_weight = 0.5\n",
-        "gamedata/config/misc/zone_electro.ltx": "[zone_witches_galantine]\nradius = 2.6\ndamage = 28\nlight_color = 0.45, 1.35, 2.2\n",
-        "gamedata/config/weathers/weather_escape_dusk.ltx": "[escape_dusk]\nsun_dir = -0.78, 0.34, -0.52\nsun_color = 1.38, 0.88, 0.56\nfog_color = 0.27, 0.23, 0.24\nfog_density = 0.0115\n",
-        "gamedata/config/weathers/env_ambient.ltx": "[esc_ambient]\nwind = ambient/zone_ambient.wav\ncampfire = ambient/campfire_loop.wav\nbunker = ambient/bunker_hum.wav\n",
-        "gamedata/config/weapons/weapons.ltx": "#include w_pm.ltx\n#include w_aks74u.ltx\n#include w_bolt.ltx\n",
-        "gamedata/config/weapons/w_pm.ltx": "[wpn_pm]\nname = ПМм\nammo_mag = 8\ndamage = 24\n",
-        "gamedata/config/weapons/w_aks74u.ltx": "[wpn_aks74u]\nname = АКС-74У\nammo_mag = 30\ndamage = 36\n",
-        "gamedata/config/weapons/w_bolt.ltx": "[bolt]\nname = Болт\nthrow_speed = 15\n",
-        "gamedata/config/ui/ui_main_menu.xml": "<w><background/><title text='S.T.A.L.K.E.R.: Тень Чернобыля'/></w>\n",
-        "gamedata/config/ui/hud_soc.xml": "<hud><health_bar/><stamina_bar/><minimap/></hud>\n",
-        "gamedata/config/ui/trade.xml": "<trade><sidorovich_panel/><player_panel/></trade>\n",
-        "gamedata/config/ui/pda.xml": "<pda><map level='l01_escape'/><tasks/></pda>\n",
-        "gamedata/config/text/rus/ui_st_mm.xml": "<string_table><string id='ui_mm_newgame'><text>НОВАЯ ИГРА</text></string></string_table>\n",
-        "gamedata/config/text/rus/st_items.xml": "<string_table><string id='st_medkit'><text>Аптечка</text></string></string_table>\n",
-        "gamedata/config/text/rus/st_dialogs_escape.xml": "<string_table><string id='sid_hi'><text>Короче, Меченый, я тебя спас и в благородство играть не буду...</text></string></string_table>\n",
-        "gamedata/levels/l01_escape/level.ltx": "[level]\nname = l01_escape\nregion = Cordon Rookie Village\nbunker_pos = -45.5, -11.5\nspawn_pos = 38.0, 0.2\n",
-        "gamedata/levels/l01_escape/level.spawn": "SPAWN_CAMPFIRE=-5.2,-7.6\nSPAWN_SIDOROVICH=-49.0,-11.5\nSPAWN_WOLF=-0.6,-10.5\nSPAWN_GUARD_MASK=4.9,7.1\nSPAWN_GUARD_PORCH=8.8,-5.6\n",
-        "gamedata/levels/l01_escape/level.snd_env": "zone_wind_dusk=1.0\nbunker_reverb=0.65\n",
-        "gamedata/levels/l01_escape/level_stat.txt": "Houses: 7 (+ cellar + outhouse + bunker)\nVehicles: bus_5982_XMO, gaz53_truck, white_sedan, tank_trailer\nTrees: 22\n",
-        "gamedata/levels/l01_escape/village_map.cfg": "road_z=0.0\nroad_width=7.4\nbus=34.5,3.2\ntruck=33.5,13.8\ncar=7.2,2.6\ncampfire=-5.2,-7.6\n",
-        "gamedata/scripts/xr_logic.script": "-- X-Ray logic stub\nfunction activate_by_section(npc, sec) return true end\n",
-        "gamedata/scripts/escape_dialog.script": "function trader_greeting()\n  return 'Привет, Меченый! За артефакт Медуза хорошо заплачу.'\nend\n",
+        "gamedata/config/misc/trade_trader.ltx": "[trader]\nbuy_condition = 0.65\nsell_condition = 1.15\n",
+        "gamedata/config/weathers/weather_escape_dusk.ltx": "[escape_dusk]\nsun_dir = -0.78, 0.34, -0.52\nfog_density = 0.0115\n",
+        "gamedata/levels/l01_escape/level.ltx": "[level]\nname = l01_escape\nregion = Cordon Rookie Village\n",
         "gamedata/scripts/trader_sidorovich.script": "TRADER_NAME = 'Сидорович'\nBUNKER_COORDS = {-49.0, -2.8, -11.5}\n",
-        "gamedata/scripts/ui_main_menu.script": "VERSION = '1.0006 (No-SSE4.2)'\n",
-        "gamedata/scripts/bind_stalker.script": "function actor_spawn() end\n",
-        "gamedata/meshes/actors/stalker_manifest.txt": "stalker_novice, stalker_gasmask, stalker_wolf, trader_sidorovich\n",
-        "gamedata/meshes/objects/props_manifest.txt": "crate, barrel, ladder, logs, campfire, tire, pole, artifact_medusa\n",
-        "gamedata/meshes/veh/vehicles_manifest.txt": "bus_paz_5982_XMO, truck_gaz53, car_vaz_white, trailer_tank\n",
-        "user/logs/xray_info.log": "Engine ready: X-Ray GL3.3 No-SSE4.2\n",
     }
     for k, v in files.items():
         write_text(k, v)
-    makedirs(os.path.join(OUT, "user/savedgames"))
+
+def gen_app_icon():
+    makedirs(RES_DIR)
+    ico = Image.new("RGBA", (64, 64), (18, 17, 15, 255))
+    d = ImageDraw.Draw(ico)
+    d.ellipse([2, 2, 61, 61], fill=(224, 178, 42, 255), outline=(45, 38, 22, 255), width=3)
+    for start in (30, 150, 270):
+        d.pieslice([10, 10, 53, 53], start=start, end=start + 60, fill=(24, 22, 18, 255))
+    d.ellipse([24, 24, 39, 39], fill=(224, 178, 42, 255))
+    d.ellipse([27, 27, 36, 36], fill=(24, 22, 18, 255))
+    ico_path = os.path.join(RES_DIR, "app.ico")
+    ico.save(ico_path, format="ICO", sizes=[(64, 64), (32, 32), (16, 16)])
+
+def pack_embedded_resources():
+    makedirs(RES_DIR)
+    pak_path = os.path.join(RES_DIR, "embedded_pak.bin")
+    entries = []
+    for root, _, files in os.walk(OUT):
+        for fn in sorted(files):
+            full = os.path.join(root, fn)
+            rel = os.path.relpath(full, OUT).replace("\\", "/")
+            with open(full, "rb") as f:
+                data = f.read()
+            entries.append((rel.encode("utf-8"), data))
+
+    with open(pak_path, "wb") as pf:
+        pf.write(struct.pack("<II", 0x504B4147, len(entries))) # magic 'GAKP'
+        for rel_b, data in entries:
+            pf.write(struct.pack("<H", len(rel_b)))
+            pf.write(rel_b)
+            pf.write(struct.pack("<I", len(data)))
+            pf.write(data)
+
+    rc_path = os.path.join(RES_DIR, "resources.rc")
+    with open(rc_path, "w", encoding="ascii", newline="\n") as rf:
+        rf.write('1 ICON "app.ico"\n')
+        rf.write('101 RCDATA "embedded_pak.bin"\n')
+
+    mb = os.path.getsize(pak_path) / (1024.0 * 1024.0)
+    print(f"Packed {len(entries)} files into '{pak_path}' ({mb:.2f} MB) for single EXE!")
 
 if __name__ == "__main__":
     gen_textures(512)
     gen_shaders()
     gen_sounds()
     gen_stalker_files()
-    count = sum(len(f) for _, _, f in os.walk(OUT))
-    print(f"Done! Generated {count} files into '{OUT}'.")
+    gen_app_icon()
+    pack_embedded_resources()

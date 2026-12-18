@@ -163,9 +163,7 @@ void Game::showToast(const std::string& s, float sec) {
 }
 
 void Game::saveGame() {
-    CreateDirectoryA((gBasePath + "/user").c_str(), nullptr);
-    CreateDirectoryA((gBasePath + "/user/savedgames").c_str(), nullptr);
-    std::ofstream f(gBasePath + "/user/savedgames/quicksave.sav");
+    std::ofstream f(gBasePath + "/quicksave.sav");
     if (!f) {
         showToast("Ошибка сохранения!");
         return;
@@ -179,7 +177,7 @@ void Game::saveGame() {
 }
 
 void Game::loadGame() {
-    std::ifstream f(resolvePath("user/savedgames/quicksave.sav"));
+    std::ifstream f(gBasePath + "/quicksave.sav");
     if (!f) {
         showToast("Сохранение не найдено!");
         return;
@@ -583,7 +581,7 @@ void Game::renderUI() {
         ui.rect(0, 0, W * 0.42f, H, 0.03f, 0.03f, 0.03f, 0.62f);
         ui.text(46, 52, "S.T.A.L.K.E.R.", 2.2f, 0.94f, 0.74f, 0.32f, 1.0f);
         ui.text(50, 108, "ТЕНЬ ЧЕРНОБЫЛЯ — КОРДОН", 1.15f, 0.82f, 0.78f, 0.68f, 0.95f);
-        ui.text(50, 138, "X-Ray GL 3.3 | Сборка БЕЗ SSE 4.2", 0.85f, 0.58f, 0.56f, 0.50f, 0.9f);
+        ui.text(50, 138, "X-Ray GL 3.3 | Single EXE | БЕЗ SSE 4.2", 0.85f, 0.58f, 0.56f, 0.50f, 0.9f);
         float bx = 52, by = 220, bw = 270, bh = 44, gap = 56;
         if (ui.button(bx, by + 0 * gap, bw, bh, "НОВАЯ ИГРА", mouseX, mouseY, mouseClicked)) {
             gAudio.playOneShot("click", 0.6f);
